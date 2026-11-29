@@ -3,7 +3,7 @@ mod model;
 mod repository;
 mod service;
 
-use axum::{Router, routing::{get, post}};
+use axum::{Router, routing::{get, patch, post}};
 use crate::adapter::http::AppState;
 
 pub(crate) use model::{Session, bearer_token, normalize_email};
@@ -16,4 +16,5 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v1/config", get(controller::config))
         .route("/api/v1/auth/logout", post(controller::logout))
         .route("/api/v1/session", get(controller::current))
+        .route("/api/v1/me", patch(controller::update_profile))
 }

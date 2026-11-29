@@ -35,11 +35,16 @@ pub(super) async fn find_session(db: &Database, token: &str) -> Result<Option<Se
     })))
 }
 
-pub(super) async fn user_email(db: &Database, user_id: &str) -> Result<String, ApiError> {
+/// The user without the password hash.
+pub(super) async fn user_profile(db: &Database, user_id: &str) -> Result<Document, ApiError> {
     db.collection::<Document>("users").find_one(doc! { "_id": user_id })
-        .projection(doc! { "email": 1 }).await?
-        .and_then(|user| user.get_str("email").ok().map(str::to_owned))
+        .projection(doc! { "passwordHash": 0 }).await?
         .ok_or(ApiError::UNAUTHORIZED)
+}
+
+pub(super) async fn update_user(db: &Database, user_id: &str, update: Document) -> Result<(), ApiError> {
+    db.collection::<Document>("users").update_one(doc! { "_id": user_id }, update).await?;
+    Ok(())
 }
 
 pub(super) async fn end_session(db: &Database, session: &Session) -> Result<(), ApiError> {

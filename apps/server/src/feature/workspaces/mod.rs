@@ -1,5 +1,5 @@
 mod controller;
-mod icon;
+pub(crate) mod icon;
 mod repository;
 
 use axum::{Router, routing::{delete, get, patch, post, put}};

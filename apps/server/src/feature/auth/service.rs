@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use mongodb::{Database, bson::{DateTime, doc, oid::ObjectId}};
+use mongodb::{Database, bson::{DateTime, Document, doc, oid::ObjectId}};
 use rand::{TryRngCore, rngs::OsRng};
 use ring::pbkdf2;
 use serde_json::{Value, json};
@@ -55,14 +55,23 @@ pub(super) async fn identify(db: &Database, input: Credentials, register: bool) 
     let expires_at = DateTime::from_millis(DateTime::now().timestamp_millis() + 86_400_000);
     let workspace = default_workspace(db, &user_id).await?;
     repository::begin_session(db, &user_id, &token, expires_at, workspace.as_deref()).await?;
+    let user = repository::user_profile(db, &user_id).await?;
     Ok(json!({ "token": token, "expiresAt": expires_at.try_to_rfc3339_string().map_err(|_| ApiError::INTERNAL)?,
-        "user": { "id": user_id, "email": email }, "workspaceId": workspace }))
+        "user": profile(&user), "workspaceId": workspace }))
+}
+
+/// What the app shows of a person: email, plus the optional display name, photo (a small data URL), and colour.
+pub(super) fn profile(user: &Document) -> Value {
+    json!({
+        "id": user.get_str("_id").ok(), "email": user.get_str("email").ok(), "name": user.get_str("name").ok(),
+        "avatar": user.get_str("avatar").ok(), "color": user.get_str("color").ok(),
+    })
 }
 
 /// Gives the signed-in user a second, independent session, so the browser extension can sign in through the
 /// website and later sign out (or be revoked) without touching the website's own session.
 pub(super) async fn derive_session(db: &Database, session: &super::model::Session) -> Result<Value, ApiError> {
-    let email = repository::user_email(db, &session.user_id).await?;
+    let user = repository::user_profile(db, &session.user_id).await?;
     let token = new_secret("zs_").map_err(|_| ApiError::INTERNAL)?;
     let expires_at = DateTime::from_millis(DateTime::now().timestamp_millis() + 86_400_000);
     // Keep the workspace the website is on, otherwise start in the first one.
@@ -72,7 +81,7 @@ pub(super) async fn derive_session(db: &Database, session: &super::model::Sessio
     };
     repository::begin_session(db, &session.user_id, &token, expires_at, workspace.as_deref()).await?;
     Ok(json!({ "token": token, "expiresAt": expires_at.try_to_rfc3339_string().map_err(|_| ApiError::INTERNAL)?,
-        "user": { "id": session.user_id, "email": email }, "workspaceId": workspace }))
+        "user": profile(&user), "workspaceId": workspace }))
 }
 
 fn hash_password(password: &str) -> Result<String, ApiError> {

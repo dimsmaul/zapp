@@ -62,6 +62,16 @@ pub(super) async fn list(State(state): State<AppState>, session: Session, Query(
     let mut items = Vec::with_capacity(reports.len());
     for report in &reports {
         let mut item = summary(report);
+        // The extension does not upload the recording's length, and a browser-recorded video has none in its header,
+        // so the length shown in the list is where the last captured event happened: close to, and never past, the real one.
+        let last_event = if report.get_str("attachmentType") == Ok("video") {
+            state.db.collection::<Document>("report_events").find_one(doc! { "reportId": report.get_str("_id").unwrap_or_default() })
+                .sort(doc! { "offsetMs": -1 }).await?
+        } else { None };
+        item["durationMs"] = json!(last_event.and_then(|event| event.get_i32("offsetMs").ok()));
+        item["reporterName"] = json!(report.get_str("reporterId").ok()
+            .and_then(|id| users.iter().find(|user| user.get_str("_id") == Ok(id)))
+            .and_then(|user| user.get_str("name").ok()));
         item["reporter"] = json!(report.get_str("reporterId").ok()
             .and_then(|id| users.iter().find(|user| user.get_str("_id") == Ok(id)))
             .and_then(|user| user.get_str("email").ok()));

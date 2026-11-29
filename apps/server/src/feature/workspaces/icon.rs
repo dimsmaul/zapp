@@ -8,7 +8,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 const MAX_BYTES: usize = 64 * 1024;
 
 /// True when `value` is `data:image/webp;base64,...` or `data:image/png;base64,...` holding a matching, small image.
-pub(super) fn is_valid(value: &str) -> bool {
+pub(crate) fn is_valid(value: &str) -> bool {
     let Some((mime, data)) = value.strip_prefix("data:").and_then(|rest| rest.split_once(";base64,")) else {
         return false;
     };
