@@ -68,7 +68,8 @@ pub(super) async fn list(State(state): State<AppState>, session: Session, Query(
             state.db.collection::<Document>("report_events").find_one(doc! { "reportId": report.get_str("_id").unwrap_or_default() })
                 .sort(doc! { "offsetMs": -1 }).await?
         } else { None };
-        item["durationMs"] = json!(last_event.and_then(|event| event.get_i32("offsetMs").ok()));
+        // The length the extension measured, when the recording was uploaded with it; the estimate otherwise.
+        item["durationMs"] = json!(report.get_i32("durationMs").ok().or_else(|| last_event.and_then(|event| event.get_i32("offsetMs").ok())));
         item["reporterName"] = json!(report.get_str("reporterId").ok()
             .and_then(|id| users.iter().find(|user| user.get_str("_id") == Ok(id)))
             .and_then(|user| user.get_str("name").ok()));

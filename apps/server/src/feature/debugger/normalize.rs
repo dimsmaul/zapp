@@ -21,6 +21,8 @@ const SUMMARY_FIELDS: &[&str] = &[
 pub(super) struct Batch {
     pub events: Vec<Document>,
     pub details: Vec<Document>,
+    /// The recording's length as the extension measured it, when it said so.
+    pub duration_ms: Option<i32>,
 }
 
 pub(super) fn decode(report: &str, encoding: &str, bytes: Vec<u8>) -> Option<Batch> {
@@ -37,7 +39,9 @@ pub(super) fn decode(report: &str, encoding: &str, bytes: Vec<u8>) -> Option<Bat
     };
     let payload: Value = serde_json::from_slice(&decoded).ok()?;
     let payload = payload.as_object()?;
-    let mut batch = Batch { events: Vec::new(), details: Vec::new() };
+    let duration_ms = payload.get("durationMs").and_then(Value::as_i64)
+        .filter(|ms| (1..=86_400_000).contains(ms)).and_then(|ms| i32::try_from(ms).ok());
+    let mut batch = Batch { events: Vec::new(), details: Vec::new(), duration_ms };
     let mut remaining = MAX_BATCH_BYTES;
     if let Some(events) = payload.get("events") {
         for event in events.as_array()? {
@@ -212,4 +216,21 @@ fn sensitive(key: &str) -> bool {
     matches!(key.as_str(), "auth" | "credential" | "credentials" | "session" | "sessionid")
         || ["authorization", "cookie", "password", "passwd", "token", "secret", "apikey"]
             .iter().any(|needle| key.contains(*needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode;
+
+    fn duration(payload: &str) -> Option<i32> {
+        decode("r1", "identity", payload.as_bytes().to_vec()).and_then(|batch| batch.duration_ms)
+    }
+
+    #[test]
+    fn reads_the_recording_length_the_extension_measured() {
+        assert_eq!(duration(r#"{"events":[],"durationMs":59873}"#), Some(59873));
+        assert_eq!(duration(r#"{"events":[]}"#), None);
+        assert_eq!(duration(r#"{"events":[],"durationMs":-5}"#), None);
+        assert_eq!(duration(r#"{"events":[],"durationMs":"60000"}"#), None);
+    }
 }
