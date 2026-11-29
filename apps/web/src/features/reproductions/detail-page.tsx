@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, getRouteApi } from "@tanstack/react-router";
-import { ArrowLeft, Link2, Play, Plus, Save, Square, X } from "lucide-react";
+import { Link2, Play, Plus, Save, Square, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { SectionSkeleton } from "@/components/skeletons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -13,7 +13,7 @@ import { type Header, type Reproduction, type Step, getReproduction, updateRepro
 import { DesktopOnly } from "./desktop-only";
 import { type StepResult, retarget, run } from "./engine";
 
-const route = getRouteApi("/signed-in/reproduce/$id");
+const route = getRouteApi("/signed-in/guarded/reproduce/$id");
 
 function pathOf(url: string) {
   try {
@@ -106,12 +106,13 @@ export function ReproduceDetailPage() {
   if (saved.isError) return <div className="p-4 pl-14 sm:p-6 sm:pl-16"><Alert variant="destructive"><AlertDescription>{errorMessage(saved.error)}</AlertDescription></Alert></div>;
 
   return (
-    <section className="flex h-svh min-h-0 w-full flex-col">
+    <section className="flex h-svh min-h-0 w-full flex-col overflow-hidden md:h-[calc(100svh-1rem)]">
       <header className="flex min-h-16 flex-wrap items-center gap-3 border-b py-3 pl-14 pr-4 sm:pl-16 sm:pr-6">
-        <Button asChild variant="ghost" size="icon-sm"><Link to="/reproduce" aria-label="Back to reproductions"><ArrowLeft /></Link></Button>
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-xl font-semibold">{saved.data.name}</h1>
-          <p className="truncate text-xs text-muted-foreground">{saved.data.action || "Recorded action"} · <Link to="/s/$id" params={{ id: saved.data.reportId }} className="underline">open the Zapp</Link></p>
+          <p className="truncate text-xs text-muted-foreground">
+            {saved.data.action || "Recorded action"} · <Link to="/s/$id" params={{ id: saved.data.reportId }} className="underline">open the Zapp</Link>
+          </p>
         </div>
         {dirty && <Button variant="outline" disabled={save.isPending} onClick={() => save.mutate()}><Save />Save changes</Button>}
         {running
@@ -143,20 +144,20 @@ export function ReproduceDetailPage() {
       </div>
 
       <div className="grid min-h-0 flex-1 md:grid-cols-[minmax(18rem,26rem)_minmax(0,1fr)]">
-        <ol className="min-h-0 overflow-auto border-b md:border-r md:border-b-0" aria-label="API calls">
+        <ol className="min-h-0 overflow-x-hidden overflow-y-auto border-b md:border-r md:border-b-0" aria-label="API calls">
           {steps.map((step, index) => {
             const outcome = results[step.id];
             const shown = outcome && outcome !== "running" ? outcome.status : undefined;
             return (
               <li key={step.id} className={`flex items-center gap-2 border-b px-3 py-2 ${step.id === selected ? "bg-muted" : ""} ${step.enabled ? "" : "opacity-50"}`}>
                 <input type="checkbox" aria-label={`Include call ${index + 1}`} checked={step.enabled} onChange={(event) => patchStep(step.id, { enabled: event.target.checked })} />
-                <button type="button" className="grid min-w-0 flex-1 gap-0.5 text-left" onClick={() => setSelected(step.id)}>
-                  <span className="flex items-center gap-2 font-mono text-xs">
+                <button type="button" className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-0.5 text-left" onClick={() => setSelected(step.id)}>
+                  <span className="flex min-w-0 items-center gap-2 font-mono text-xs">
                     <span className="w-12 shrink-0 font-semibold">{step.method}</span>
                     <span className="truncate">{pathOf(step.url)}</span>
                   </span>
-                  <span className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                    <span>#{index + 1}</span>
+                  <span className="flex min-w-0 items-center gap-2 overflow-hidden text-[11px] whitespace-nowrap text-muted-foreground">
+                    <span>#{index + 1} · +{((step.offsetMs - Math.min(...steps.map((item) => item.offsetMs))) / 1000).toFixed(1)}s</span>
                     <span>recorded {step.status ?? "—"}</span>
                     {step.bindings.length > 0 && <span className="inline-flex items-center gap-0.5"><Link2 className="size-3" />{step.bindings.length}</span>}
                     {outcome === "running" && <span>running…</span>}

@@ -12,6 +12,11 @@ export function extensionSession(token: string) {
   return request<Session>("/auth/extension-session", { method: "POST", token });
 }
 
+/** Changes your profile. Each field is optional and an empty string clears it. `avatar` is a small WebP or PNG data URL. */
+export function updateProfile(token: string, changes: { name?: string; color?: string; avatar?: string }) {
+  return request<Session["user"]>("/me", { method: "PATCH", token, body: changes });
+}
+
 export function logout(token: string) {
   return request<void>("/auth/logout", { method: "POST", token });
 }

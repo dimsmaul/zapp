@@ -18,6 +18,7 @@ import { useSession } from "@/features/auth/session";
 import { errorMessage } from "@/lib/api";
 import { type Theme, setTheme, useTheme } from "@/lib/theme";
 import { type AgentToken, type CreatedToken, createToken, listTokens, revokeToken } from "./api";
+import { ProfileCard } from "./profile-card";
 
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -97,15 +98,7 @@ export function SettingsPage() {
       <SettingsLayout title="Settings" sections={sections} current={section} onSelect={setSection}>
         {section === "general" && (
           <div className="grid gap-6">
-            <Card>
-              <CardHeader><CardTitle>Account</CardTitle><CardDescription>The account you are signed in with.</CardDescription></CardHeader>
-              <CardContent>
-                <Field orientation="vertical" className="max-w-sm">
-                  <FieldLabel htmlFor="account-email">Email</FieldLabel>
-                  <Input id="account-email" value={session?.user.email ?? ""} readOnly />
-                </Field>
-              </CardContent>
-            </Card>
+            {session && <ProfileCard token={token} />}
             <Card>
               <CardHeader><CardTitle>Appearance</CardTitle><CardDescription>Choose how Zapp looks on this device.</CardDescription></CardHeader>
               <CardContent>

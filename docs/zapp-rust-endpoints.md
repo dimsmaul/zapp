@@ -32,7 +32,8 @@ These routes cover workspace setup, signed-in capture, report management, and sh
 | Area | Method and path | Purpose |
 | --- | --- | --- |
 | Identity | `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout` | Register or sign in with email and password, or revoke the current session. |
-| Identity | `GET /api/v1/session` | Read the signed-in user and their current workspace. |
+| Identity | `GET /api/v1/session` | Read the signed-in user (`id`, `email`, and the optional `name`, `avatar`, `color`) and their current workspace. Login and register return the same user object. |
+| Identity | `PATCH /api/v1/me` | Change your profile: `name` (up to 80 characters), `color` (one of slate, red, orange, amber, green, teal, blue, violet, pink), `avatar` (a WebP or PNG data URL up to 64 KB). Each field is optional; an empty string clears it. |
 | Workspaces | `GET /api/v1/workspaces`, `POST /api/v1/workspaces` | List memberships and create a workspace. |
 | Workspaces | `PUT /api/v1/session/workspace` | Set the active workspace after checking membership. |
 | Workspaces | `PUT`/`DELETE /api/v1/workspaces/{id}/icon` | Set or remove the workspace icon. Owners and admins only. The body is `{"icon":"data:image/webp;base64,..."}`: the browser crops the upload to a square, shrinks it to 256px and converts it to WebP (PNG where the browser cannot encode WebP). The server accepts only a real WebP or PNG of at most 64 KB. `GET /api/v1/workspaces` returns it as `icon`. |

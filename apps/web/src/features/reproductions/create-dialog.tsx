@@ -13,8 +13,10 @@ import { buildSteps } from "./engine";
 export type ReproduceTarget = { offsetMs: number; nextActionMs: number | null; label: string };
 
 /** Names a reproduction, then saves the API calls the chosen action made. */
-export function ReproduceDialog({ reportId, access, target, onClose }: {
+export function ReproduceDialog({ reportId, pageUrl, access, target, onClose }: {
   reportId: string;
+  /** Where the recording was made; used to tell the app's backend from the web app itself. */
+  pageUrl?: string;
   access: ReportAccess & { token: string };
   target: ReproduceTarget | null;
   onClose: () => void;
@@ -26,7 +28,7 @@ export function ReproduceDialog({ reportId, access, target, onClose }: {
   const create = useMutation({
     mutationFn: async (title: string) => {
       controller.current = new AbortController();
-      const steps = await buildSteps(reportId, access, target!.offsetMs, target!.nextActionMs, controller.current.signal);
+      const steps = await buildSteps(reportId, access, target!.offsetMs, target!.nextActionMs, pageUrl, controller.current.signal);
       if (steps.length === 0) throw new Error("This action made no API calls (fetch or XHR) to reproduce.");
       return createReproduction(access.token, { name: title, reportId, action: target!.label, steps });
     },

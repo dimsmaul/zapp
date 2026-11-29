@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useSearch } from "@tanstack/react-router";
+import { Link, getRouteApi } from "@tanstack/react-router";
 import { Camera, FolderOpen, Play, Plus, Search, SearchX, Trash2, Video } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -39,6 +39,7 @@ function ReportCard({ report, folders, onVisibility, onMove, onDelete }: {
           {(() => { const { Icon, label } = visibilityOption(report.visibility); return <Icon size={12} aria-label={label} />; })()}
           {report.createdAt && dateFormat.format(new Date(report.createdAt))}
         </span>
+        {report.reporter && <span className="truncate text-xs text-muted-foreground" title={report.reporter}>By {report.reporterName || report.reporter}</span>}
       </div>
     </Link>
   );
@@ -75,8 +76,14 @@ function Thumbnail({ report }: { report: ReportSummary }) {
   const video = useRef<HTMLVideoElement>(null);
   const [visible, setVisible] = useState(false);
   const [failed, setFailed] = useState(false);
+  // The server's estimate (from the last captured event) is shown right away; the video's own length replaces it
+  // when the browser reports one. A browser-recorded video often reports none, hence the estimate.
+  const [videoSeconds, setVideoSeconds] = useState<number>();
   const isVideo = report.attachmentType !== "screenshot";
   const media = Boolean(report.previewUrl) && visible && !failed;
+  const seconds = videoSeconds ?? (report.durationMs ? report.durationMs / 1000 : undefined);
+  const duration = seconds === undefined ? undefined : `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+  const readDuration = (player: HTMLVideoElement) => { if (Number.isFinite(player.duration) && player.duration > 0) setVideoSeconds(player.duration); };
 
   // Only load media for cards that are on (or near) the screen.
   useEffect(() => {
@@ -105,7 +112,9 @@ function Thumbnail({ report }: { report: ReportSummary }) {
       }}
     >
       {media && isVideo && (
-        <video ref={video} src={`${report.previewUrl}#t=0.1`} preload="metadata" muted loop playsInline className="absolute inset-0 size-full object-cover" onError={() => setFailed(true)} />
+        <video ref={video} src={`${report.previewUrl}#t=0.1`} preload="metadata" muted loop playsInline className="absolute inset-0 size-full object-cover" onError={() => setFailed(true)}
+          onLoadedMetadata={(event) => readDuration(event.currentTarget)}
+          onDurationChange={(event) => readDuration(event.currentTarget)} />
       )}
       {media && !isVideo && (
         <img src={report.previewUrl ?? ""} alt="" loading="lazy" className="absolute inset-0 size-full object-cover" onError={() => setFailed(true)} />
@@ -113,19 +122,31 @@ function Thumbnail({ report }: { report: ReportSummary }) {
       {isVideo
         ? <span className="relative grid size-11 place-items-center rounded-full bg-white/20 backdrop-blur transition-opacity group-hover:opacity-0"><Play className="size-5 fill-current" /></span>
         : !media && <Camera className="size-8 opacity-70" />}
-      <Badge variant="secondary" className="absolute top-2 left-2">{isVideo ? "Recording" : "Screenshot"}</Badge>
+      <Badge variant="secondary" className="absolute top-2 left-2">{isVideo ? <><Video />{duration}</> : "Screenshot"}</Badge>
     </div>
   );
 }
 
+const folderRoute = getRouteApi("/signed-in/guarded/folders/$id");
+
+/** All Zapp. */
 export function ReportsPage() {
+  return <ReportsView />;
+}
+
+/** The Zapps in one folder: the same list as All Zapp, filtered. */
+export function FolderPage() {
+  const { id } = folderRoute.useParams();
+  return <ReportsView key={id} folder={id} />;
+}
+
+function ReportsView({ folder }: { folder?: string }) {
   const [capture, setCapture] = useState<"choose" | "video" | "screenshot" | null>(null);
   const [search, setSearch] = useState("");
   const [type, setType] = useState("all");
   const [access, setAccess] = useState("all");
   const token = useSession((state) => state.session?.token ?? "");
   const workspaceId = useSession((state) => state.session?.workspaceId);
-  const { folder } = useSearch({ from: "/signed-in/reports" });
   const folders = useQuery({
     queryKey: ["folders", token, workspaceId],
     queryFn: ({ signal }) => listFolders(token, signal),
@@ -224,8 +245,7 @@ export function ReportsPage() {
                   {visibilityOptions.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
                 </SelectContent>
               </Select>
-              {filtering && <Button variant="ghost" onClick={() => { setSearch(""); setType("all"); setAccess("all"); }}>Clear</Button>}
-            </div>
+              {filtering && <Button variant="ghost" onClick={() => { setSearch(""); setType("all"); setAccess("all"); }}>Clear</Button>}            </div>
             {visible.length === 0 ? (
               <EmptyState icon={SearchX} title="No Zapp matches your filters" description={reports.hasNextPage ? "Only the loaded Zapps were searched. Load more to search further." : "Try a different search or clear the filters."}>
                 <Button variant="outline" onClick={() => { setSearch(""); setType("all"); setAccess("all"); }}>Clear filters</Button>

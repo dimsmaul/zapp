@@ -15,17 +15,40 @@ type Path = (string | number)[];
 
 // ---- Building a reproduction from a recording ----
 
-function isCall(event: TimelineEvent) {
-  const type = String(event.data?.resourceType ?? "").toLowerCase();
-  return event.category === "network" && (type === "xhr" || type === "fetch");
+const STATIC_FILE = /\.(js|mjs|css|map|html?|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|mp4|webm|wasm)$/i;
+const API_PATH = /(^|\/)(api|graphql|trpc|rpc|v\d+)(\/|$)/i;
+
+// The site and its backend usually share a registrable domain (app.acme.com and api.acme.com); localhost and IPs match by host.
+function siteOf(hostname: string) {
+  return /^[\d.]+$|^\[|^localhost$/.test(hostname) ? hostname : hostname.split(".").slice(-2).join(".");
 }
 
-async function callsBetween(reportId: string, access: ReportAccess, from: number, to: number, signal: AbortSignal) {
+/**
+ * Tells a backend call from the rest of what the page fetched:
+ * "skip" = the web app itself (its own files and pages), "own" = a call to the app's backend,
+ * "other" = another site (analytics, fonts, a backend on an unrelated domain), kept but off by default.
+ */
+export function relation(url: string, pageUrl: string | undefined): "skip" | "own" | "other" {
+  let target: URL;
+  try { target = new URL(url); } catch { return "skip"; }
+  if (!/^https?:$/.test(target.protocol) || STATIC_FILE.test(target.pathname)) return "skip";
+  let page: URL;
+  try { page = new URL(pageUrl ?? ""); } catch { return "own"; }
+  if (target.origin === page.origin) return API_PATH.test(target.pathname) ? "own" : "skip";
+  return siteOf(target.hostname) === siteOf(page.hostname) ? "own" : "other";
+}
+
+function isCall(event: TimelineEvent, pageUrl: string | undefined) {
+  const type = String(event.data?.resourceType ?? "").toLowerCase();
+  return event.category === "network" && (type === "xhr" || type === "fetch") && relation(String(event.data?.url ?? ""), pageUrl) !== "skip";
+}
+
+async function callsBetween(reportId: string, access: ReportAccess, from: number, to: number, pageUrl: string | undefined, signal: AbortSignal) {
   const calls: TimelineEvent[] = [];
   let cursor: string | null = null;
   do {
     const page = await listEvents(reportId, "network", access, cursor, signal);
-    for (const event of page.items) if (event.offsetMs >= from && event.offsetMs < to && isCall(event)) calls.push(event);
+    for (const event of page.items) if (event.offsetMs >= from && event.offsetMs < to && isCall(event, pageUrl)) calls.push(event);
     const last = page.items.at(-1);
     cursor = last && last.offsetMs >= to ? null : page.nextCursor;
   } while (cursor && calls.length < MAX_STEPS);
@@ -76,9 +99,9 @@ export function bindingsFor(step: Step, earlier: { id: string; response: unknown
 }
 
 /** Collects the API calls an action made, from the action's time until the next action (at most 15 seconds). */
-export async function buildSteps(reportId: string, access: ReportAccess, startMs: number, nextActionMs: number | null, signal: AbortSignal) {
+export async function buildSteps(reportId: string, access: ReportAccess, startMs: number, nextActionMs: number | null, pageUrl: string | undefined, signal: AbortSignal) {
   const end = Math.min(nextActionMs ?? Infinity, startMs + WINDOW_MS);
-  const calls = await callsBetween(reportId, access, startMs, end, signal);
+  const calls = await callsBetween(reportId, access, startMs, end, pageUrl, signal);
   const details = await Promise.all(calls.map((call) => getNetworkRequest(reportId, call.id, access, signal)));
   const steps: Step[] = [];
   const earlier: { id: string; response: unknown }[] = [];
@@ -89,8 +112,9 @@ export async function buildSteps(reportId: string, access: ReportAccess, startMs
     const status = typeof response?.status === "number" ? response.status : null;
     const step: Step = {
       id: calls[index].id,
-      enabled: true,
+      enabled: relation(String(calls[index].data?.url ?? ""), pageUrl) === "own",
       offsetMs: calls[index].offsetMs,
+      durationMs: typeof calls[index].data?.durationMs === "number" ? Math.round(calls[index].data.durationMs as number) : null,
       method: String(request?.method ?? calls[index].data?.method ?? "GET").toUpperCase(),
       url: String(request?.url ?? calls[index].data?.url ?? ""),
       headers: Array.isArray(request?.headers) ? (request.headers as Header[]) : [],
@@ -161,29 +185,60 @@ export function prepare(step: Step, options: RunOptions, responses: Map<string, 
   return { url: retarget(url, options.targetOrigin), body, headers: [...sent.values()], notes };
 }
 
-/** Runs the enabled steps in order, one after another, handing each response to the steps that depend on it. */
+/**
+ * Works out when each enabled step starts, the way the recording did it.
+ * A step that began after another had finished waits for that one (a sequence) and then for the idle gap that was recorded;
+ * steps that overlapped in the recording have nothing to wait for and start together (parallel).
+ */
+export function plan(steps: Step[]) {
+  const on = steps.filter((step) => step.enabled).sort((a, b) => a.offsetMs - b.offsetMs);
+  const end = (step: Step) => step.offsetMs + (step.durationMs ?? 0);
+  return on.map((step) => {
+    const before = on.filter((other) => other.offsetMs < step.offsetMs && end(other) <= step.offsetMs);
+    const delayMs = before.length ? step.offsetMs - Math.max(...before.map(end)) : step.offsetMs - on[0].offsetMs;
+    return { step, after: before.map((other) => other.id), delayMs };
+  });
+}
+
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+  });
+}
+
+/** Replays the enabled steps on the recording's timeline: sequences wait, with their recorded gaps; overlapping calls run in parallel. */
 export async function run(steps: Step[], options: RunOptions, onResult: (id: string, result: StepResult | "running") => void, signal: AbortSignal) {
   const { fetch } = await import("@tauri-apps/plugin-http");
   const responses = new Map<string, unknown>();
-  for (const step of steps) {
-    if (!step.enabled) continue;
-    if (signal.aborted) return;
-    onResult(step.id, "running");
-    const { url, body, headers, notes } = prepare(step, options, responses);
-    const started = performance.now();
-    try {
-      const hasBody = !["GET", "HEAD"].includes(step.method) && body !== "";
-      const reply = await fetch(url, {
-        method: step.method, signal, redirect: "manual",
-        headers: Object.fromEntries(headers.map((header) => [header.name, header.value])),
-        body: hasBody ? body : undefined,
-      });
-      const text = await reply.text();
-      try { responses.set(step.id, JSON.parse(text)); } catch { /* not JSON, nothing for later steps to read */ }
-      onResult(step.id, { status: reply.status, ms: Math.round(performance.now() - started), body: text.slice(0, 200_000), notes });
-    } catch (error) {
-      if (signal.aborted) return;
-      onResult(step.id, { error: error instanceof Error ? error.message : String(error), ms: Math.round(performance.now() - started), notes });
-    }
+  const finished = new Map<string, Promise<void>>();
+  for (const { step, after, delayMs } of plan(steps)) {
+    finished.set(step.id, (async () => {
+      try {
+        await Promise.all(after.map((id) => finished.get(id)));
+        await sleep(delayMs, signal);
+      } catch {
+        return; // stopped
+      }
+      onResult(step.id, "running");
+      const { url, body, headers, notes } = prepare(step, options, responses);
+      const started = performance.now();
+      try {
+        const hasBody = !["GET", "HEAD"].includes(step.method) && body !== "";
+        const reply = await fetch(url, {
+          method: step.method, signal, redirect: "manual",
+          headers: Object.fromEntries(headers.map((header) => [header.name, header.value])),
+          body: hasBody ? body : undefined,
+        });
+        const text = await reply.text();
+        try { responses.set(step.id, JSON.parse(text)); } catch { /* not JSON, nothing for later steps to read */ }
+        onResult(step.id, { status: reply.status, ms: Math.round(performance.now() - started), body: text.slice(0, 200_000), notes });
+      } catch (error) {
+        if (signal.aborted) return;
+        onResult(step.id, { error: error instanceof Error ? error.message : String(error), ms: Math.round(performance.now() - started), notes });
+      }
+    })());
   }
+  await Promise.all(finished.values());
 }

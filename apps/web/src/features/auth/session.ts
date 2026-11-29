@@ -4,7 +4,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 export type Session = {
   token: string;
   expiresAt: string;
-  user: { id: string; email: string };
+  user: { id: string; email: string; name?: string | null; avatar?: string | null; color?: string | null };
   workspaceId: string | null;
 };
 

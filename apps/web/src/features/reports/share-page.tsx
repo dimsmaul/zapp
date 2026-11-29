@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, getRouteApi, useLocation, useNavigate } from "@tanstack/react-router";
-import { Check, ChevronDown, Home, LayoutGrid, Link2, LocateFixed, Search, Settings, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Home, Link2, LocateFixed, Search, Settings, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -26,7 +26,7 @@ import { type NetworkRow, NetworkTable } from "./network-table";
 import { type Marker, ReportPlayer, seekVideo } from "./player";
 import { ReportHeading } from "./report-heading";
 
-const route = getRouteApi("/s/$id");
+const route = getRouteApi("/signed-in/s/$id");
 
 const debuggerMessage: Record<DebuggerStatus, string> = {
   pending: "Diagnostic data is queued for processing.",
@@ -143,6 +143,9 @@ function requestParts(event: TimelineEvent) {
 }
 
 export function SharePage() {
+  // Signed in, the app's sidebar (and its card, already a <main>) is around this page. Signed out, the page stands alone.
+  const embedded = useSession((state) => isActive(state.session));
+  const Page = embedded ? "div" : "main";
   const { id } = route.useParams();
   const hash = useLocation({ select: (location) => location.hash });
   const session = useSession((state) => state.session);
@@ -332,16 +335,12 @@ export function SharePage() {
 
   return (
     // Same inset card as the signed-in layout (shadcn's sidebar "inset" look), just without a sidebar.
-    <div className="min-h-svh bg-sidebar p-2 lg:h-svh">
-    <main className="grid min-h-[calc(100svh-1rem)] overflow-hidden rounded-xl bg-background shadow-sm lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,3fr)_minmax(23rem,2fr)]">
+    <div className={embedded ? "contents" : "min-h-svh bg-sidebar p-2 lg:h-svh"}>
+    <Page className={`grid min-h-[calc(100svh-1rem)] overflow-hidden lg:min-h-0 lg:grid-cols-[minmax(0,3fr)_minmax(23rem,2fr)] ${embedded ? "lg:h-[calc(100svh-1rem)]" : "rounded-xl bg-background shadow-sm lg:h-full"}`}>
       <section className="grid min-w-0 grid-rows-[auto_minmax(0,1fr)] lg:min-h-0" aria-label="Report recording">
-      <header className="flex min-h-16 flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-6">
+      <header className={`flex min-h-16 flex-wrap items-center justify-between gap-3 border-b py-3 ${embedded ? "pl-14 pr-4 sm:pl-16 sm:pr-6" : "px-4 sm:px-6"}`}>
         <div className="flex items-center gap-2">
-          {token ? (
-            <>
-              <Button asChild variant="ghost"><Link to="/"><LayoutGrid />All Zapp</Link></Button>
-            </>
-          ) : <span className="flex items-center gap-2 text-sm font-medium"><img src="/logo.svg" alt="" className="size-7" />Zapp</span>}
+          {embedded ? null : <span className="flex items-center gap-2 text-sm font-medium"><img src="/logo.svg" alt="" className="size-7" />Zapp</span>}
         </div>
         <div className="flex items-center gap-2">
           <ButtonGroup>
@@ -501,9 +500,9 @@ export function SharePage() {
             </div>
           )}
         </aside>
-    </main>
+    </Page>
     {isDesktop && token && (
-      <ReproduceDialog key={reproducing?.offsetMs} reportId={id} access={{ token }} target={reproducing} onClose={() => setReproducing(null)} />
+      <ReproduceDialog key={reproducing?.offsetMs} reportId={id} pageUrl={report.data?.environment?.url} access={{ token }} target={reproducing} onClose={() => setReproducing(null)} />
     )}
     <Dialog open={confirmingDelete} onOpenChange={setConfirmingDelete}>
       <DialogContent>

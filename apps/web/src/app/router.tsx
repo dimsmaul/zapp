@@ -47,23 +47,32 @@ const login = createRoute({
   component: lazyRouteComponent(() => import("@/features/auth/page"), "AuthPage"),
 });
 
+// The app's sidebar. It wraps every page of the signed-in app and a Zapp's own page, so it stays mounted
+// (same open/collapsed state) when you move between them. Signed-out visitors of a shared Zapp get no sidebar.
 const signedIn = createRoute({
   getParentRoute: () => root,
   id: "signed-in",
-  component: lazyRouteComponent(() => import("./workspace-layout"), "WorkspaceLayout"),
+  component: lazyRouteComponent(() => import("./workspace-layout"), "AppShell"),
+});
+
+// Pages that need an account.
+const guarded = createRoute({
+  getParentRoute: () => signedIn,
+  id: "guarded",
+  component: Outlet,
   beforeLoad: () => {
     if (!isActive(useSession.getState().session)) throw redirect({ to: "/login" });
   },
 });
 
 const workspaces = createRoute({
-  getParentRoute: () => signedIn,
+  getParentRoute: () => guarded,
   path: "/workspaces",
   component: lazyRouteComponent(() => import("@/features/workspaces/page"), "WorkspacesPage"),
 });
 
 const workspaceSettings = createRoute({
-  getParentRoute: () => signedIn,
+  getParentRoute: () => guarded,
   path: "/workspace/settings",
   beforeLoad: () => {
     if (!useSession.getState().session?.workspaceId) throw redirect({ to: "/workspaces" });
@@ -72,7 +81,7 @@ const workspaceSettings = createRoute({
 });
 
 const settings = createRoute({
-  getParentRoute: () => signedIn,
+  getParentRoute: () => guarded,
   path: "/settings",
   component: lazyRouteComponent(() => import("@/features/settings/page"), "SettingsPage"),
 });
@@ -84,7 +93,7 @@ const invite = createRoute({
 });
 
 const folders = createRoute({
-  getParentRoute: () => signedIn,
+  getParentRoute: () => guarded,
   path: "/folders",
   beforeLoad: () => {
     if (!useSession.getState().session?.workspaceId) throw redirect({ to: "/workspaces" });
@@ -92,8 +101,17 @@ const folders = createRoute({
   component: lazyRouteComponent(() => import("@/features/folders/page"), "FoldersPage"),
 });
 
+const folderDetail = createRoute({
+  getParentRoute: () => guarded,
+  path: "/folders/$id",
+  beforeLoad: () => {
+    if (!useSession.getState().session?.workspaceId) throw redirect({ to: "/workspaces" });
+  },
+  component: lazyRouteComponent(() => import("@/features/reports/page"), "FolderPage"),
+});
+
 const recordingLinks = createRoute({
-  getParentRoute: () => signedIn,
+  getParentRoute: () => guarded,
   path: "/recording-links",
   beforeLoad: () => {
     if (!useSession.getState().session?.workspaceId) throw redirect({ to: "/workspaces" });
@@ -102,7 +120,7 @@ const recordingLinks = createRoute({
 });
 
 const reproduce = createRoute({
-  getParentRoute: () => signedIn,
+  getParentRoute: () => guarded,
   path: "/reproduce",
   beforeLoad: () => {
     if (!useSession.getState().session?.workspaceId) throw redirect({ to: "/workspaces" });
@@ -111,7 +129,7 @@ const reproduce = createRoute({
 });
 
 const reproduceDetail = createRoute({
-  getParentRoute: () => signedIn,
+  getParentRoute: () => guarded,
   path: "/reproduce/$id",
   beforeLoad: () => {
     if (!useSession.getState().session?.workspaceId) throw redirect({ to: "/workspaces" });
@@ -130,12 +148,8 @@ const record = createRoute({
 });
 
 const reports = createRoute({
-  getParentRoute: () => signedIn,
+  getParentRoute: () => guarded,
   path: "/reports",
-  // folder: show only the Zapps in this folder.
-  validateSearch: (search: Record<string, unknown>): { folder?: string } => ({
-    folder: typeof search.folder === "string" && search.folder ? search.folder : undefined,
-  }),
   beforeLoad: () => {
     if (!useSession.getState().session?.workspaceId) throw redirect({ to: "/workspaces" });
   },
@@ -143,14 +157,14 @@ const reports = createRoute({
 });
 
 const share = createRoute({
-  getParentRoute: () => root,
+  getParentRoute: () => signedIn,
   path: "/s/$id",
   remountDeps: ({ params }) => params.id,
   component: lazyRouteComponent(() => import("@/features/reports/share-page"), "SharePage"),
 });
 
 export const router = createRouter({
-  routeTree: root.addChildren([index, login, invite, record, signedIn.addChildren([workspaces, workspaceSettings, settings, reports, folders, recordingLinks, reproduce, reproduceDetail]), share]),
+  routeTree: root.addChildren([index, login, invite, record, signedIn.addChildren([guarded.addChildren([workspaces, workspaceSettings, settings, reports, folders, folderDetail, recordingLinks, reproduce, reproduceDetail]), share])]),
   defaultPreload: "intent",
   // Shown while a lazily loaded page is still being fetched.
   defaultPendingComponent: () => <div className="p-4 sm:p-6 lg:p-8"><SectionSkeleton label="Loading the page" /></div>,

@@ -11,6 +11,11 @@ export type ReportSummary = {
   attachmentType: "video" | "screenshot";
   debuggerStatus: DebuggerStatus;
   createdAt: string;
+  /** Length of a recording in ms, estimated from its last captured event; null when nothing was captured. */
+  durationMs?: number | null;
+  /** Email of the person who recorded it, and their display name when they set one. */
+  reporter?: string | null;
+  reporterName?: string | null;
   /** The folder the report is in, if any. */
   folderId: string | null;
   /** Short-lived signed media URL for list thumbnails; null when storage is not configured. */

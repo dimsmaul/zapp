@@ -8,7 +8,9 @@ export type Binding = { from: string; path: (string | number)[]; original: strin
 export type Step = {
   id: string;
   enabled: boolean;
+  /** When the call started in the recording, and how long it took (null when unknown). They keep the replay on the same timeline. */
   offsetMs: number;
+  durationMs?: number | null;
   method: string;
   url: string;
   headers: Header[];

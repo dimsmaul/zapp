@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import { ChevronsUpDown, Folder, Link2, LogOut, Moon, Plus, Repeat, Settings, SlidersHorizontal, Video } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { Avatar, displayName } from "@/components/avatar";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -36,7 +37,7 @@ import {
 } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { logout } from "@/features/auth/api";
-import { useSession } from "@/features/auth/session";
+import { isActive, useSession } from "@/features/auth/session";
 import { createWorkspace, listWorkspaces, selectWorkspace } from "@/features/workspaces/api";
 import { errorMessage } from "@/lib/api";
 import { IS_BETA, VERSION } from "@/lib/version";
@@ -46,7 +47,13 @@ import { type Theme, setTheme, useTheme } from "@/lib/theme";
 // the layout (display: none) or wrapping onto a second line mid-animation.
 const label = "whitespace-nowrap transition-opacity duration-200 group-data-[collapsible=icon]:opacity-0";
 
-export function WorkspaceLayout() {
+/** The sidebar around the signed-in app. Signed-out visitors (a shared Zapp) get the page alone. */
+export function AppShell() {
+  const signedIn = useSession((state) => isActive(state.session));
+  return signedIn ? <WorkspaceLayout /> : <Outlet />;
+}
+
+function WorkspaceLayout() {
   return (
     <TooltipProvider>
       <SidebarProvider><WorkspaceNavigation /></SidebarProvider>
@@ -64,7 +71,8 @@ function WorkspaceNavigation() {
   const navigate = useNavigate();
   const theme = useTheme();
   const token = session?.token ?? "";
-  const email = session?.user.email ?? "";
+  const me = session?.user;
+  const email = me?.email ?? "";
   const [creating, setCreating] = useState(false);
   const workspaces = useQuery({
     queryKey: ["workspaces", token],
@@ -156,7 +164,7 @@ function WorkspaceNavigation() {
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton asChild isActive={pathname === "/folders"} tooltip="Folders">
+                <SidebarMenuButton asChild isActive={pathname.startsWith("/folders")} tooltip="Folders">
                   <Link to="/folders" onClick={() => setOpenMobile(false)}><Folder /><span className={label}>Folders</span></Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -173,9 +181,12 @@ function WorkspaceNavigation() {
             <SidebarMenuItem>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <SidebarMenuButton size="lg" tooltip={email} aria-label="Account menu">
-                    <span className="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-sm font-semibold uppercase text-primary-foreground">{email.charAt(0) || "?"}</span>
-                    <span className={`${label} min-w-0 flex-1 truncate`}>{email}</span>
+                  <SidebarMenuButton size="lg" tooltip={me ? displayName(me) : email} aria-label="Account menu">
+                    <Avatar person={me ?? { email }} />
+                    <span className={`${label} grid min-w-0 flex-1 text-left leading-tight`}>
+                      <span className="truncate">{me ? displayName(me) : email}</span>
+                      {me?.name && <span className="truncate text-xs text-muted-foreground">{email}</span>}
+                    </span>
                     <ChevronsUpDown className={label} />
                   </SidebarMenuButton>
                 </DropdownMenuTrigger>

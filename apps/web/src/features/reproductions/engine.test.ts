@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Step } from "./api";
-import { bindingsFor, prepare, retarget } from "./engine";
+import { bindingsFor, plan, prepare, relation, retarget } from "./engine";
 
 const step = (patch: Partial<Step>): Step => ({
   id: "b", enabled: true, offsetMs: 0, method: "GET", url: "https://api.example.com/orders/ord_12345", headers: [], body: "", status: 200, bindings: [], ...patch,
@@ -22,6 +22,34 @@ test("hidden headers are not sent unless overridden", () => {
   expect(prepare(next, { targetOrigin: "", headers: [] }, new Map()).headers.map((header) => header.name)).toEqual(["Accept"]);
   const overridden = prepare(next, { targetOrigin: "", headers: [{ name: "authorization", value: "Bearer abc" }] }, new Map());
   expect(overridden.headers.find((header) => header.name.toLowerCase() === "authorization")?.value).toBe("Bearer abc");
+});
+
+test("the web app's own requests are skipped, the backend is kept, other sites are off by default", () => {
+  const page = "https://app.acme.com/orders";
+  expect(relation("https://app.acme.com/assets/data.json", page)).toBe("skip");
+  expect(relation("https://app.acme.com/locales/en.js", page)).toBe("skip");
+  expect(relation("https://app.acme.com/api/orders", page)).toBe("own");
+  expect(relation("https://api.acme.com/orders", page)).toBe("own");
+  expect(relation("http://localhost:8080/orders", "http://localhost:5173/")).toBe("own");
+  expect(relation("https://o1.ingest.sentry.io/api/1/envelope", page)).toBe("other");
+});
+
+test("the replay keeps the recorded timeline: overlap runs in parallel, a sequence waits and keeps its gap", () => {
+  // a: 0-100ms. b and c start together at 20ms (parallel with a). d starts 5s after a and b finished.
+  const calls = [
+    step({ id: "a", offsetMs: 1000, durationMs: 100 }),
+    step({ id: "b", offsetMs: 1020, durationMs: 200 }),
+    step({ id: "c", offsetMs: 1020, durationMs: 50 }),
+    step({ id: "d", offsetMs: 6220, durationMs: 10 }),
+    step({ id: "off", offsetMs: 1500, enabled: false }),
+  ];
+  const planned = Object.fromEntries(plan(calls).map(({ step: { id }, after, delayMs }) => [id, { after, delayMs }]));
+  expect(planned.a).toEqual({ after: [], delayMs: 0 });
+  expect(planned.b).toEqual({ after: [], delayMs: 20 });
+  expect(planned.c).toEqual({ after: [], delayMs: 20 });
+  expect(planned.d.after.sort()).toEqual(["a", "b", "c"]);
+  expect(planned.d.delayMs).toBe(5000);
+  expect(planned.off).toBeUndefined();
 });
 
 test("short values are not treated as shared", () => {
