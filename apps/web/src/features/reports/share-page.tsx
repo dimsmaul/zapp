@@ -481,7 +481,7 @@ export function SharePage() {
           {(inspecting || drawerMounted) && (
             <div
               data-state={inspecting ? "open" : "closed"}
-              className="absolute inset-y-0 right-0 z-20 w-4/5 border-l bg-background shadow-2xl duration-200 fill-mode-forwards max-sm:w-full data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:animate-in data-[state=open]:slide-in-from-right motion-reduce:animate-none"
+              className="absolute inset-y-0 right-0 z-20 w-full bg-background duration-200 fill-mode-forwards data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:animate-in data-[state=open]:slide-in-from-right motion-reduce:animate-none"
             >
               <NetworkInspector
                 key={drawerId}

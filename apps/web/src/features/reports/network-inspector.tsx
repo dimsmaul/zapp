@@ -45,14 +45,18 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 function Rows({ rows }: { rows: [string, ReactNode][] }) {
   if (rows.length === 0) return <p className="py-1 text-xs text-muted-foreground">None</p>;
   return (
-    <dl className="grid gap-0.5 font-mono text-xs leading-5">
-      {rows.map(([name, value], index) => (
-        <div key={`${name}-${index}`} className="grid grid-cols-[minmax(7rem,max-content)_minmax(0,1fr)] gap-x-2">
-          <dt className="font-semibold text-muted-foreground">{name}:</dt>
-          <dd className="break-all">{value}</dd>
-        </div>
-      ))}
-    </dl>
+    // Borderless table: the key column is capped at 40% and wraps, so a long key never squeezes the value.
+    <table className="w-full table-fixed border-collapse font-mono text-xs leading-5">
+      <colgroup><col className="w-[34%]" /><col /></colgroup>
+      <tbody>
+        {rows.map(([name, value], index) => (
+          <tr key={`${name}-${index}`} className="align-top">
+            <th scope="row" className="py-0.5 pr-4 text-left font-medium break-words text-muted-foreground">{name}</th>
+            <td className="py-0.5 break-all">{value}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
