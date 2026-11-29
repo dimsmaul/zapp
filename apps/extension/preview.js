@@ -195,7 +195,7 @@ function upload(account, kind, blob, onProgress) {
 // Uploads the capture and its debugger events together, with one overall progress bar.
 async function uploadAll(account) {
   const parts = [['capture', draft.blob]]
-  if (draft.events.length) parts.push(['debugger', new Blob([JSON.stringify({ events: draft.events })], { type: 'application/json' })])
+  if (draft.events.length) parts.push(['debugger', new Blob([JSON.stringify({ events: draft.events, durationMs: Math.round(draft.durationMs ?? 0) || undefined })], { type: 'application/json' })])
   const total = parts.reduce((sum, [, blob]) => sum + blob.size, 0)
   const loaded = new Map()
   const bar = $('upload-progress')
