@@ -54,9 +54,17 @@ pub(super) async fn list(State(state): State<AppState>, session: Session, Query(
     let next = reports.last().filter(|_| has_more).and_then(|report| {
         Some(format!("{}:{}", report.get_datetime("createdAt").ok()?.timestamp_millis(), report.get_str("_id").ok()?))
     });
+    // Who recorded each report, looked up with one query for the whole page.
+    let reporter_ids: Vec<&str> = reports.iter().filter_map(|report| report.get_str("reporterId").ok()).collect();
+    let users: Vec<Document> = if reporter_ids.is_empty() { Vec::new() } else {
+        state.db.collection::<Document>("users").find(doc! { "_id": { "$in": reporter_ids } }).await?.try_collect().await?
+    };
     let mut items = Vec::with_capacity(reports.len());
     for report in &reports {
         let mut item = summary(report);
+        item["reporter"] = json!(report.get_str("reporterId").ok()
+            .and_then(|id| users.iter().find(|user| user.get_str("_id") == Ok(id)))
+            .and_then(|user| user.get_str("email").ok()));
         item["previewUrl"] = json!(preview_url(&state, report).await);
         // Mirrors `manage_filter`: owners, admins, and the reporter may change a report.
         item["canManage"] = json!(admin || report.get_str("reporterId") == Ok(user));
