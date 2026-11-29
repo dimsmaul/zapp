@@ -101,6 +101,24 @@ const recordingLinks = createRoute({
   component: lazyRouteComponent(() => import("@/features/recording-links/page"), "RecordingLinksPage"),
 });
 
+const reproduce = createRoute({
+  getParentRoute: () => signedIn,
+  path: "/reproduce",
+  beforeLoad: () => {
+    if (!useSession.getState().session?.workspaceId) throw redirect({ to: "/workspaces" });
+  },
+  component: lazyRouteComponent(() => import("@/features/reproductions/page"), "ReproducePage"),
+});
+
+const reproduceDetail = createRoute({
+  getParentRoute: () => signedIn,
+  path: "/reproduce/$id",
+  beforeLoad: () => {
+    if (!useSession.getState().session?.workspaceId) throw redirect({ to: "/workspaces" });
+  },
+  component: lazyRouteComponent(() => import("@/features/reproductions/detail-page"), "ReproduceDetailPage"),
+});
+
 // A recording link. Signing in first is part of the flow, then it comes back here.
 const record = createRoute({
   getParentRoute: () => root,
@@ -132,7 +150,7 @@ const share = createRoute({
 });
 
 export const router = createRouter({
-  routeTree: root.addChildren([index, login, invite, record, signedIn.addChildren([workspaces, workspaceSettings, settings, reports, folders, recordingLinks]), share]),
+  routeTree: root.addChildren([index, login, invite, record, signedIn.addChildren([workspaces, workspaceSettings, settings, reports, folders, recordingLinks, reproduce, reproduceDetail]), share]),
   defaultPreload: "intent",
   // Shown while a lazily loaded page is still being fetched.
   defaultPendingComponent: () => <div className="p-4 sm:p-6 lg:p-8"><SectionSkeleton label="Loading the page" /></div>,

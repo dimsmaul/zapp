@@ -1,5 +1,6 @@
-import { CircleAlert, Globe, Info, MousePointerClick, Terminal, TriangleAlert } from "lucide-react";
+import { CircleAlert, Globe, Info, MousePointerClick, Repeat, Terminal, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HeaderRow, rowClass, tableText } from "./devtools-table";
 import { clock } from "./player";
 
@@ -51,23 +52,28 @@ function markup(text: string): ReactNode {
 }
 
 /** Console and Action lists: time, an icon for the kind of event, and its text. */
-export function EventTable({ rows, label, activeId, onSelect }: {
+export function EventTable({ rows, label, activeId, onSelect, onReproduce }: {
   rows: EventRow[];
   label: string;
   /** The event playing at the video's current position, when following the timeline. */
   activeId?: string;
   /** Called with the event; omit when there is no recording to seek. */
   onSelect?: (row: EventRow) => void;
+  /** Desktop only: offered on user actions through a double-click or the right-click menu. */
+  onReproduce?: (row: EventRow) => void;
 }) {
   return (
     <div role="table" aria-label={label} className={tableText}>
       <HeaderRow columns={columns} labels={["Time", "Event"]} />
-      {rows.map((row, index) => (
+      {rows.map((row, index) => {
+        const reproduce = onReproduce && row.category === "action" ? onReproduce : undefined;
+        const line = (
         <button
-          key={row.id} id={`event-${row.id}`} type="button" role="row" disabled={!onSelect}
+          key={row.id} id={`event-${row.id}`} type="button" role="row" disabled={!onSelect && !reproduce}
           title={`${row.verb ?? ""} ${row.text}`.trim()}
           className={`${columns} ${rowClass({ active: row.id === activeId, index })} ${onSelect ? "cursor-pointer" : "cursor-default"}`}
           onClick={() => onSelect?.(row)}
+          onDoubleClick={reproduce && (() => reproduce(row))}
         >
           <span role="cell" className="px-2 font-mono text-muted-foreground tabular-nums">{clock(row.offsetMs / 1000)}</span>
           <span role="cell" className={`flex min-w-0 items-center gap-2 px-2 ${row.level === "error" ? "text-destructive" : ""}`}>
@@ -78,7 +84,15 @@ export function EventTable({ rows, label, activeId, onSelect }: {
             </span>
           </span>
         </button>
-      ))}
+        );
+        if (!reproduce) return line;
+        return (
+          <ContextMenu key={row.id}>
+            <ContextMenuTrigger asChild>{line}</ContextMenuTrigger>
+            <ContextMenuContent><ContextMenuItem onSelect={() => reproduce(row)}><Repeat />Reproduce</ContextMenuItem></ContextMenuContent>
+          </ContextMenu>
+        );
+      })}
     </div>
   );
 }

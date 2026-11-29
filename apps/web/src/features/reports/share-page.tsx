@@ -12,7 +12,9 @@ import { Input } from "@/components/ui/input";
 import { EventRowsSkeleton, ReportPageSkeleton } from "@/components/skeletons";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { isActive, useSession } from "@/features/auth/session";
+import { ReproduceDialog, type ReproduceTarget } from "@/features/reproductions/create-dialog";
 import { ApiError, errorMessage } from "@/lib/api";
+import { isDesktop } from "@/lib/desktop";
 import { type DebuggerStatus, type PlaybackReport, type TimelineEvent, type Visibility, deleteReport, getNetworkRequest, getReport, listEvents, updateDetails, updateVisibility } from "./api";
 import { type EventRow, EventTable } from "./event-table";
 import { Comments, commentTimes, useComments } from "./comments";
@@ -162,6 +164,7 @@ export function SharePage() {
   const [copyState, setCopyState] = useState<"copied" | "failed" | null>(null);
   const [sharing, setSharing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [reproducing, setReproducing] = useState<ReproduceTarget | null>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const removeReport = useMutation({
@@ -468,6 +471,10 @@ export function SharePage() {
                     label={view === "console" ? "Console" : "User actions"}
                     activeId={activeId}
                     onSelect={attachmentType === "video" ? (row) => seekVideo(video.current, row.offsetMs / 1000) : undefined}
+                    onReproduce={isDesktop && token && report.data?.workspaceId ? (row) => setReproducing({
+                      offsetMs: row.offsetMs, label: `${row.verb ?? ""} ${row.text}`.trim(),
+                      nextActionMs: allEvents.filter((event) => event.category === "action" && event.offsetMs > row.offsetMs).reduce<number | null>((least, event) => (least === null || event.offsetMs < least ? event.offsetMs : least), null),
+                    }) : undefined}
                   />
                 )}
                 {events.hasNextPage && <div ref={sentinel} className="p-4" aria-live="polite">
@@ -495,6 +502,9 @@ export function SharePage() {
           )}
         </aside>
     </main>
+    {isDesktop && token && (
+      <ReproduceDialog key={reproducing?.offsetMs} reportId={id} access={{ token }} target={reproducing} onClose={() => setReproducing(null)} />
+    )}
     <Dialog open={confirmingDelete} onOpenChange={setConfirmingDelete}>
       <DialogContent>
         <DialogHeader>

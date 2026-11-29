@@ -16,7 +16,7 @@ async fn migration_is_repeatable_and_enforces_report_constraints() {
     for _ in 0..2 {
         zapp_backend::db::migrate(&db).await.unwrap();
     }
-    assert_eq!(db.list_collection_names().await.unwrap().len(), 16);
+    assert_eq!(db.list_collection_names().await.unwrap().len(), 17);
     let reports = db.collection("reports");
     assert!(reports.insert_one(doc! { "_id": "invalid" }).await.is_err());
     let report = doc! {

@@ -69,7 +69,7 @@ export function GeneralSection({ token, workspace }: Props) {
         <CardContent className="grid gap-3">
           {iconError && <Alert variant="destructive"><AlertDescription>{errorMessage(iconError)}</AlertDescription></Alert>}
           <div className="flex flex-wrap items-center gap-4">
-            <img src={workspace.icon ?? "/logo.svg"} alt="" className="size-16 rounded-xl object-cover ring-1 ring-foreground/10" />
+            <img src={workspace.icon ?? "/logo.svg"} alt="" className="size-16 rounded-xl object-contain ring-1 ring-foreground/10" />
             {isAdmin ? (
               <div className="flex flex-wrap gap-2">
                 <input

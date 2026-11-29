@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
-import { ChevronsUpDown, Folder, Link2, LogOut, Moon, Plus, Settings, SlidersHorizontal, Video } from "lucide-react";
+import { ChevronsUpDown, Folder, Link2, LogOut, Moon, Plus, Repeat, Settings, SlidersHorizontal, Video } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -114,7 +114,8 @@ function WorkspaceNavigation() {
                 <DropdownMenuTrigger asChild>
                   <SidebarMenuButton size="lg" tooltip="Switch workspace" aria-label="Switch workspace">
                     {/* The active workspace's icon, or the Zapp logo when it has none. It follows the workspace you switch to. */}
-                    <img src={active?.icon ?? "/logo.svg"} alt="" className="size-8 shrink-0 rounded-lg object-cover" />
+                    {/* Smaller than the 32px button, shown whole (object-contain, no rounded clip), and centred in the 32px button when the sidebar is collapsed, so an icon that fills its square is not cut at the edges. */}
+                    <img src={active?.icon ?? "/logo.svg"} alt="" className="size-7 shrink-0 object-contain group-data-[collapsible=icon]:ml-1 group-data-[collapsible=icon]:size-6" />
                     <span className={`${label} min-w-0 flex-1 truncate`}>{active?.name ?? "Select workspace"}</span>
                     {IS_BETA ? <span className={`${label} rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium uppercase`} title={VERSION}>Beta</span> : null}
                     <ChevronsUpDown className={label} />
@@ -125,7 +126,6 @@ function WorkspaceNavigation() {
                   <DropdownMenuRadioGroup value={session?.workspaceId ?? ""} onValueChange={(id) => select.mutate(id)}>
                     {workspaces.data?.items.map((workspace) => (
                       <DropdownMenuRadioItem key={workspace.id} value={workspace.id}>
-                        <img src={workspace.icon ?? "/logo.svg"} alt="" className="size-5 shrink-0 rounded object-cover" />
                         <span className="truncate">{workspace.name}</span>
                       </DropdownMenuRadioItem>
                     ))}
@@ -158,6 +158,11 @@ function WorkspaceNavigation() {
               <SidebarMenuItem>
                 <SidebarMenuButton asChild isActive={pathname === "/folders"} tooltip="Folders">
                   <Link to="/folders" onClick={() => setOpenMobile(false)}><Folder /><span className={label}>Folders</span></Link>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton asChild isActive={pathname.startsWith("/reproduce")} tooltip="Reproduce">
+                  <Link to="/reproduce" onClick={() => setOpenMobile(false)}><Repeat /><span className={label}>Reproduce</span></Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>

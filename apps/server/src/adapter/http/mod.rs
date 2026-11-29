@@ -15,7 +15,7 @@ pub(crate) use error::ApiError;
 
 use crate::{
     adapter::{mongo, s3::Storage},
-    feature::{auth, capture, comments, debugger, folders, mcp, recording_links, reports, tokens, workspaces},
+    feature::{auth, capture, comments, debugger, folders, mcp, recording_links, reports, reproductions, tokens, workspaces},
 };
 
 #[derive(Clone)]
@@ -53,6 +53,7 @@ pub fn router_with_storage(db: Database, storage: Option<Storage>) -> Router {
                 .merge(tokens::router())
                 .merge(comments::router())
                 .merge(folders::router())
+                .merge(reproductions::router())
                 .merge(recording_links::router())
                 .merge(debugger::router())
                 .layer(
