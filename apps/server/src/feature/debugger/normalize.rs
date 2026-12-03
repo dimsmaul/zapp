@@ -43,9 +43,13 @@ pub(super) fn decode(report: &str, encoding: &str, bytes: Vec<u8>) -> Option<Bat
         .filter(|ms| (1..=86_400_000).contains(ms)).and_then(|ms| i32::try_from(ms).ok());
     let mut batch = Batch { events: Vec::new(), details: Vec::new(), duration_ms };
     let mut remaining = MAX_BATCH_BYTES;
+    // A malformed event is skipped rather than failing the whole report; the rest of its timeline stays useful.
     if let Some(events) = payload.get("events") {
         for event in events.as_array()? {
-            push_event(&mut batch, &mut remaining, report, event.as_object()?, None)?;
+            if batch.events.len() >= MAX_EVENTS { break; }
+            if let Some(event) = event.as_object() {
+                let _ = push_event(&mut batch, &mut remaining, report, event, None);
+            }
         }
     } else {
         let mut recognized = false;
@@ -53,7 +57,10 @@ pub(super) fn decode(report: &str, encoding: &str, bytes: Vec<u8>) -> Option<Bat
             if let Some(events) = payload.get(key) {
                 recognized = true;
                 for event in events.as_array()? {
-                    push_event(&mut batch, &mut remaining, report, event.as_object()?, Some(category))?;
+                    if batch.events.len() >= MAX_EVENTS { break; }
+                    if let Some(event) = event.as_object() {
+                        let _ = push_event(&mut batch, &mut remaining, report, event, Some(category));
+                    }
                 }
             }
         }
@@ -189,7 +196,7 @@ fn scrub(value: &Value, key: &str, depth: usize) -> Value {
             safe_url(text).map(|url| Value::String(url.into())).unwrap_or(Value::Null)
         }
         Value::String(_) if key.eq_ignore_ascii_case("body") => scrub(&legacy_body(Some(value)), "", depth + 1),
-        Value::String(text) => Value::String(text.chars().take(4096).collect()),
+        Value::String(text) => Value::String(scrub_text(&text.chars().take(4096).collect::<String>())),
         _ => value.clone(),
     }
 }
@@ -203,7 +210,7 @@ fn safe_url(input: &str) -> Option<Url> {
     url.set_fragment(None);
     if url.query().is_some() {
         let query: Vec<_> = url.query_pairs().map(|(key, value)| {
-            let value = if sensitive(&key) { "[REDACTED]".to_owned() } else { value.into_owned() };
+            let value = if sensitive_param(&key) { "[REDACTED]".to_owned() } else { value.into_owned() };
             (key.into_owned(), value)
         }).collect();
         url.query_pairs_mut().clear().extend_pairs(query);
@@ -212,15 +219,91 @@ fn safe_url(input: &str) -> Option<Url> {
 }
 
 fn sensitive(key: &str) -> bool {
-    let key = key.to_ascii_lowercase().replace(['-', '_', ' '], "");
-    matches!(key.as_str(), "auth" | "credential" | "credentials" | "session" | "sessionid")
-        || ["authorization", "cookie", "password", "passwd", "token", "secret", "apikey"]
-            .iter().any(|needle| key.contains(*needle))
+    let key = key.to_ascii_lowercase().replace(['-', '_', ' ', '.'], "");
+    matches!(key.as_str(), "auth" | "session" | "sid" | "otp" | "pin" | "jwt" | "sig" | "passcode")
+        || [
+            "authorization", "cookie", "password", "passwd", "token", "secret", "apikey", "credential",
+            "sessionid", "signature", "accesskey", "privatekey", "clientsecret",
+        ].iter().any(|needle| key.contains(*needle))
+}
+
+/// A query or form parameter to hide. Adds `code` (OAuth authorization codes) to the sensitive keys; JSON bodies
+/// keep `code`, where it is usually an error code worth seeing.
+fn sensitive_param(key: &str) -> bool {
+    sensitive(key) || key.eq_ignore_ascii_case("code")
+}
+
+/// A JSON Web Token: three base64url parts, the first starting with `eyJ` (`{"`).
+fn looks_like_jwt(word: &str) -> bool {
+    let parts: Vec<&str> = word.split('.').collect();
+    parts.len() == 3 && parts[0].starts_with("eyJ") && parts.iter().all(|part| {
+        part.len() >= 4 && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'='))
+    })
+}
+
+/// Removes credentials that sit inside free text: JWTs, `Bearer`/`Basic` values, and `key=value` or `key: value`
+/// pairs with a sensitive key (form bodies, log lines, query strings).
+fn scrub_text(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut redact_next = false;
+    for word in text.split(' ') {
+        if redact_next && !word.is_empty() {
+            out.push("[REDACTED]".to_owned());
+            redact_next = false;
+            continue;
+        }
+        let bare = word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')'));
+        if bare.eq_ignore_ascii_case("bearer") || bare.eq_ignore_ascii_case("basic") {
+            redact_next = true;
+            out.push(word.to_owned());
+            continue;
+        }
+        if looks_like_jwt(bare) {
+            out.push(word.replace(bare, "[REDACTED]"));
+            continue;
+        }
+        let pairs: Vec<String> = word.split('&').map(|pair| {
+            match pair.find(['=', ':']) {
+                Some(at) if sensitive_param(pair[..at].trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_'))
+                    && at + 1 < pair.len() => format!("{}[REDACTED]", &pair[..=at]),
+                _ => pair.to_owned(),
+            }
+        }).collect();
+        out.push(pairs.join("&"));
+    }
+    out.join(" ")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{decode, scrub, scrub_text};
+    use serde_json::json;
+
+    #[test]
+    fn scrubs_credentials_inside_text() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+        assert_eq!(scrub_text(&format!("token {jwt} ok")), "token [REDACTED] ok");
+        assert_eq!(scrub_text("Authorization: Bearer abc.def"), "Authorization: Bearer [REDACTED]");
+        assert_eq!(scrub_text("user=ana&password=hunter2&otp=123456"), "user=ana&password=[REDACTED]&otp=[REDACTED]");
+        assert_eq!(scrub_text("plain words stay"), "plain words stay");
+    }
+
+    #[test]
+    fn redacts_more_sensitive_keys_and_signed_urls() {
+        let value = json!({ "sid": "a", "X-Amz-Signature": "b", "access_key": "c", "private_key": "d", "name": "e", "code": "NOT_FOUND" });
+        assert_eq!(scrub(&value, "", 0), json!({
+            "sid": "[REDACTED]", "X-Amz-Signature": "[REDACTED]", "access_key": "[REDACTED]", "private_key": "[REDACTED]", "name": "e",
+            "code": "NOT_FOUND",
+        }));
+        let url = scrub(&json!("https://bucket.test/o?X-Amz-Credential=k&X-Amz-Signature=s&code=oauth&part=1"), "url", 0);
+        assert_eq!(url, json!("https://bucket.test/o?X-Amz-Credential=%5BREDACTED%5D&X-Amz-Signature=%5BREDACTED%5D&code=%5BREDACTED%5D&part=1"));
+    }
+
+    #[test]
+    fn a_malformed_event_does_not_drop_the_report() {
+        let batch = decode("r1", "identity", br#"{"events":[{"category":"nope"},7,{"category":"console","data":{"message":"kept"}}]}"#.to_vec()).unwrap();
+        assert_eq!(batch.events.len(), 1);
+    }
 
     fn duration(payload: &str) -> Option<i32> {
         decode("r1", "identity", payload.as_bytes().to_vec()).and_then(|batch| batch.duration_ms)
