@@ -147,30 +147,39 @@ async fn sso_round_trip() {
     let web_origin = std::env::var("ZAPP_WEB_ORIGIN").unwrap_or_else(|_| "http://localhost:5173".into());
     let (issuer, codes) = provider::start(format!("{}/api/v1/auth/sso/callback", web_origin.trim_end_matches('/'))).await;
     let router = app::router_with(database.clone(), None, Some(config(&issuer)));
-    let get = |path: String| Request::get(path).body(Body::empty()).unwrap();
-    let call = |path: String| { let router = router.clone(); async move { router.oneshot(get(path)).await.unwrap() } };
-
-    // Start: sends the browser to the provider with PKCE, state and nonce, and remembers where to come back to.
-    let start = |back: &str| call(format!("/api/v1/auth/sso/start?return={}", url::form_urlencoded::byte_serialize(back.as_bytes()).collect::<String>()));
-    let begin = |code: &'static str, nonce_override: Option<&'static str>| {
-        let codes = codes.clone();
-        let start = start("/login?ref=extension&state=s1");
-        async move {
-            let response = start.await;
-            assert_eq!(response.status(), StatusCode::FOUND);
-            let authorize = location(&response);
-            assert_eq!(authorize.path(), "/authorize");
-            for (key, value) in [("response_type", "code"), ("client_id", "zapp"), ("scope", "openid email profile"), ("code_challenge_method", "S256")] {
-                assert_eq!(query(&authorize, key).as_deref(), Some(value), "{key}");
-            }
-            let nonce = query(&authorize, "nonce").unwrap();
-            codes.0.lock().unwrap().insert(code.into(), (nonce_override.map_or(nonce, str::to_owned), query(&authorize, "code_challenge").unwrap()));
-            query(&authorize, "state").unwrap()
-        }
+    // `cookie` is what the browser sends back: the sign-in is bound to the browser that started it.
+    let call = |path: String, cookie: Option<String>| {
+        let router = router.clone();
+        let mut request = Request::get(path);
+        if let Some(cookie) = cookie { request = request.header("cookie", cookie); }
+        async move { router.oneshot(request.body(Body::empty()).unwrap()).await.unwrap() }
+    };
+    let exchange = |code: &str, cookie: Option<String>| {
+        let mut request = post("/api/v1/auth/sso/exchange", json!({ "code": code }));
+        if let Some(cookie) = cookie { request.headers_mut().insert("cookie", cookie.parse().unwrap()); }
+        send(&router, request)
     };
 
-    let state = begin("c1", None).await;
-    let back = call(format!("/api/v1/auth/sso/callback?code=c1&state={state}")).await;
+    // Start: sends the browser to the provider with PKCE, state and nonce, and remembers where to come back to.
+    let start = |back: &str| call(format!("/api/v1/auth/sso/start?return={}", url::form_urlencoded::byte_serialize(back.as_bytes()).collect::<String>()), None);
+    let authorize_from = |response: &axum::response::Response, code: &str, nonce_override: Option<&str>| {
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let set_cookie = response.headers()["set-cookie"].to_str().unwrap().to_owned();
+        assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Lax") && set_cookie.contains("Path=/api/v1/auth/sso"), "{set_cookie}");
+        let authorize = location(response);
+        let nonce = query(&authorize, "nonce").unwrap();
+        codes.0.lock().unwrap().insert(code.into(), (nonce_override.map_or(nonce, str::to_owned), query(&authorize, "code_challenge").unwrap()));
+        (query(&authorize, "state").unwrap(), set_cookie.split(';').next().unwrap().to_owned())
+    };
+
+    let response = start("/login?ref=extension&state=s1").await;
+    let authorize = location(&response);
+    assert_eq!(authorize.path(), "/authorize");
+    for (key, value) in [("response_type", "code"), ("client_id", "zapp"), ("scope", "openid email profile"), ("code_challenge_method", "S256")] {
+        assert_eq!(query(&authorize, key).as_deref(), Some(value), "{key}");
+    }
+    let (state, cookie) = authorize_from(&response, "c1", None);
+    let back = call(format!("/api/v1/auth/sso/callback?code=c1&state={state}"), Some(cookie.clone())).await;
     assert_eq!(back.status(), StatusCode::FOUND);
     let landing = location(&back);
     assert_eq!(landing.path(), "/login/sso");
@@ -178,31 +187,40 @@ async fn sso_round_trip() {
     let code = query(&landing, "code").unwrap();
     assert!(code.starts_with("zc_"));
 
-    let (status, session) = send(&router, post("/api/v1/auth/sso/exchange", json!({ "code": code }))).await;
+    // The code only works in the browser that started the sign-in.
+    assert_eq!(exchange(&code, None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(exchange(&code, Some("zapp_sso=someone-else".into())).await.0, StatusCode::BAD_REQUEST);
+    let (status, session) = exchange(&code, Some(cookie.clone())).await;
     assert_eq!(status, StatusCode::OK);
     assert!(session["token"].as_str().unwrap().starts_with("zs_"));
     assert_eq!(session["user"]["email"], "ana@acme.test");
     let company = database.collection::<mongodb::bson::Document>("workspaces").find_one(doc! { "ssoIssuer": &issuer }).await.unwrap().unwrap();
     assert_eq!(session["workspaceId"], company.get_str("_id").unwrap());
     // The code works once.
-    let (status, _) = send(&router, post("/api/v1/auth/sso/exchange", json!({ "code": code }))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(exchange(&code, Some(cookie.clone())).await.0, StatusCode::BAD_REQUEST);
 
     let error = |response: axum::response::Response| query(&location(&response), "error");
     // A replayed callback finds its state already used.
-    assert_eq!(error(call(format!("/api/v1/auth/sso/callback?code=c1&state={state}")).await).as_deref(), Some("sso_expired"));
+    assert_eq!(error(call(format!("/api/v1/auth/sso/callback?code=c1&state={state}"), Some(cookie)).await).as_deref(), Some("sso_expired"));
+    // Login CSRF: someone else's callback link opened in this browser (no cookie, or this browser's own) is refused,
+    // and the sign-in it belongs to still works for the browser that started it.
+    let (theirs, their_cookie) = authorize_from(&start("/").await, "c-csrf", None);
+    let (_, my_cookie) = authorize_from(&start("/").await, "c-unused", None);
+    for cookie in [None, Some(my_cookie)] {
+        assert_eq!(error(call(format!("/api/v1/auth/sso/callback?code=c-csrf&state={theirs}"), cookie).await).as_deref(), Some("sso_expired"));
+    }
+    let back = call(format!("/api/v1/auth/sso/callback?code=c-csrf&state={theirs}"), Some(their_cookie)).await;
+    assert_eq!(location(&back).path(), "/login/sso");
     // Cancelled at the provider.
-    let state = begin("c-cancel", None).await;
-    assert_eq!(error(call(format!("/api/v1/auth/sso/callback?error=access_denied&state={state}")).await).as_deref(), Some("sso_cancelled"));
+    let (state, cookie) = authorize_from(&start("/").await, "c-cancel", None);
+    assert_eq!(error(call(format!("/api/v1/auth/sso/callback?error=access_denied&state={state}"), Some(cookie)).await).as_deref(), Some("sso_cancelled"));
     // A token minted for another sign-in (wrong nonce).
-    let state = begin("c2", Some("someone-elses-nonce")).await;
-    assert_eq!(error(call(format!("/api/v1/auth/sso/callback?code=c2&state={state}")).await).as_deref(), Some("sso_failed"));
+    let (state, cookie) = authorize_from(&start("/").await, "c2", Some("someone-elses-nonce"));
+    assert_eq!(error(call(format!("/api/v1/auth/sso/callback?code=c2&state={state}"), Some(cookie)).await).as_deref(), Some("sso_failed"));
 
     // An open redirect in `return` comes back as `/`.
-    let response = start("//evil.test").await;
-    let authorize = location(&response);
-    codes.0.lock().unwrap().insert("c3".into(), (query(&authorize, "nonce").unwrap(), query(&authorize, "code_challenge").unwrap()));
-    let back = call(format!("/api/v1/auth/sso/callback?code=c3&state={}", query(&authorize, "state").unwrap())).await;
+    let (state, cookie) = authorize_from(&start("//evil.test").await, "c3", None);
+    let back = call(format!("/api/v1/auth/sso/callback?code=c3&state={state}"), Some(cookie)).await;
     assert_eq!(query(&location(&back), "return").as_deref(), Some("/"));
     database.drop().await.unwrap();
 }

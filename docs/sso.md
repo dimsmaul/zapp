@@ -52,6 +52,25 @@ Create a **confidential** client (with a client secret) using the authorization 
 - Keep self-registration off, or require email verification. Zapp never links an existing account to a provider identity whose email is not verified (`email_verified: false`).
 - An account already linked to one provider identity is never moved to another. To change it, an admin removes the `sso` field from the user in the database.
 
+## Removing someone
+
+Disabling a user at the provider stops new sign-ins, but **not what they already hold in Zapp**:
+- their web and extension sessions (up to 24 hours);
+- their personal access tokens, which may never expire (used for MCP and the Playwright reporter).
+
+To cut their access at once:
+1. Remove them from the company workspace in Zapp (Workspace settings → Members). They cannot rejoin, because they can no longer sign in.
+2. Revoke their tokens. Today this is done in the database: delete their documents in `user_sessions` and `api_tokens` (`userId` = their Zapp user id).
+
+## The company workspace has no owner
+
+The company workspace is created on the first sign-in with admins and members only. Some actions need an owner:
+- changing roles in Zapp;
+- deleting the workspace;
+- removing another admin.
+
+To make someone owner, set their membership's `role` to `owner` in `workspace_members`. An owner stays owner whatever the provider's roles say.
+
 ## How accounts are matched
 
 On each sign-in, Zapp looks for the account:

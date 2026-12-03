@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use mongodb::bson::{DateTime, Document, doc};
@@ -42,6 +42,23 @@ fn redirect_uri(state: &AppState) -> String {
     format!("{}/api/v1/auth/sso/callback", state.web_origin)
 }
 
+/// Binds a sign-in to the browser that started it (RFC 6749 §10.12). The callback and the exchange both require
+/// it, so a callback or exchange link made by someone else cannot sign this browser into their account. It goes
+/// only to the SSO routes, and SameSite=Lax still sends it on the provider's redirect back.
+const BROWSER_COOKIE: &str = "zapp_sso";
+
+fn browser_cookie(state: &AppState, value: &str, max_age: u32) -> String {
+    let secure = if state.web_origin.starts_with("https://") { "; Secure" } else { "" };
+    format!("{BROWSER_COOKIE}={value}; Path=/api/v1/auth/sso; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}")
+}
+
+fn browser(headers: &HeaderMap) -> Option<&str> {
+    headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .find_map(|cookie| cookie.trim().strip_prefix(BROWSER_COOKIE)?.strip_prefix('='))
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+}
+
 #[derive(Deserialize)]
 pub(super) struct StartQuery {
     #[serde(rename = "return")]
@@ -74,7 +91,10 @@ pub(super) async fn start(State(state): State<AppState>, Query(query): Query<Sta
         .append_pair("nonce", &nonce)
         .append_pair("code_challenge", &pkce_challenge(&verifier))
         .append_pair("code_challenge_method", "S256");
-    Ok(redirect(authorize.as_str()))
+    let mut response = redirect(authorize.as_str());
+    let cookie = browser_cookie(&state, &login, 600).parse().map_err(|_| ApiError::INTERNAL)?;
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -86,9 +106,12 @@ pub(super) struct CallbackQuery {
 
 /// The provider sends the browser back here. Each state works once; on success the browser goes to the web app with
 /// a one-time code (60 seconds) that it trades for a session, so no session token ever appears in a URL.
-pub(super) async fn callback(State(state): State<AppState>, Query(query): Query<CallbackQuery>) -> Result<Response, ApiError> {
+pub(super) async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<CallbackQuery>) -> Result<Response, ApiError> {
     let sso = enabled(&state)?;
-    let login = match query.state.as_deref().filter(|value| value.len() <= 128) {
+    // Only the browser that started this sign-in may finish it. A mismatch leaves the sign-in untouched, so the
+    // browser it belongs to can still finish it.
+    let bound = browser(&headers).filter(|cookie| Some(*cookie) == query.state.as_deref());
+    let login = match bound {
         Some(login) => state.db.collection::<Document>("sso_logins").find_one_and_delete(doc! {
             "_id": credential_hash(login), "expiresAt": { "$gt": DateTime::now() },
         }).await?,
@@ -129,6 +152,7 @@ pub(super) async fn callback(State(state): State<AppState>, Query(query): Query<
     let exchange = new_secret("zc_").map_err(|_| ApiError::INTERNAL)?;
     state.db.collection::<Document>("sso_codes").insert_one(doc! {
         "_id": credential_hash(&exchange), "userId": user, "workspaceId": workspace, "expiresAt": after(60_000),
+        "browser": credential_hash(bound.unwrap_or_default()),
     }).await?;
     let mut landing = Url::parse(&format!("{}/login/sso", state.web_origin)).map_err(|_| ApiError::INTERNAL)?;
     landing.query_pairs_mut().append_pair("code", &exchange).append_pair("return", back);
@@ -141,13 +165,15 @@ pub(super) struct ExchangeInput {
 }
 
 /// Trades the one-time code from the callback for a normal Zapp session.
-pub(super) async fn exchange(State(state): State<AppState>, Json(input): Json<ExchangeInput>) -> Result<impl IntoResponse, ApiError> {
+pub(super) async fn exchange(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<ExchangeInput>) -> Result<impl IntoResponse, ApiError> {
     enabled(&state)?;
+    let browser = browser(&headers).ok_or(INVALID_CODE)?;
     if !input.code.starts_with("zc_") || input.code.len() > 128 { return Err(INVALID_CODE); }
+    // From another browser the code is not found, and stays usable by the browser it belongs to.
     let code = state.db.collection::<Document>("sso_codes").find_one_and_delete(doc! {
-        "_id": credential_hash(&input.code), "expiresAt": { "$gt": DateTime::now() },
+        "_id": credential_hash(&input.code), "browser": credential_hash(browser), "expiresAt": { "$gt": DateTime::now() },
     }).await?.ok_or(INVALID_CODE)?;
     let user = code.get_str("userId").map_err(|_| INVALID_CODE)?;
     let session = start_session(&state.db, user, code.get_str("workspaceId").ok()).await?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(session)))
+    Ok(([(header::CACHE_CONTROL, "no-store".to_owned()), (header::SET_COOKIE, browser_cookie(&state, "", 0))], Json(session)))
 }

@@ -38,6 +38,10 @@ pub(crate) async fn sign_in(db: &Database, config: &SsoConfig, identity: &Identi
             doc! { "$set": { "sso": &sso }, "$unset": { "passwordHash": "" } },
         ).await?;
         if linked.matched_count == 0 { return Err(AccountError::LinkedElsewhere); }
+        // Password registration never verified emails, so the account may have been registered by someone else.
+        // Whatever they signed in with (sessions, extension sessions, access tokens) ends here.
+        db.collection::<Document>("user_sessions").delete_many(doc! { "userId": &id }).await?;
+        db.collection::<Document>("api_tokens").delete_many(doc! { "userId": &id }).await?;
         id
     } else {
         let id = ObjectId::new().to_hex();
@@ -145,9 +149,16 @@ mod tests {
         assert_eq!(role(user.clone(), workspace.clone()).await, "owner");
 
         // An existing password account is linked by email and loses its password.
+        // Whoever registered that email with a password before SSO loses their sessions and tokens with it.
         users.insert_one(doc! { "_id": "old", "email": "old@acme.test", "passwordHash": "x" }).await.unwrap();
+        let later = mongodb::bson::DateTime::from_millis(mongodb::bson::DateTime::now().timestamp_millis() + 3_600_000);
+        db.collection::<Document>("user_sessions").insert_one(doc! { "_id": "s-old", "userId": "old", "expiresAt": later }).await.unwrap();
+        db.collection::<Document>("api_tokens").insert_one(doc! { "_id": "t-old", "userId": "old" }).await.unwrap();
         let (linked, _) = sign_in(&db, &config(), &identity("sub-2", "Old@Acme.test", &[])).await.unwrap();
         assert_eq!(linked, "old");
+        for collection in ["user_sessions", "api_tokens"] {
+            assert_eq!(db.collection::<Document>(collection).count_documents(doc! { "userId": "old" }).await.unwrap(), 0, "{collection}");
+        }
         let old = users.find_one(doc! { "_id": "old" }).await.unwrap().unwrap();
         assert!(old.get("passwordHash").is_none());
         assert_eq!(old.get_document("sso").unwrap().get_str("subject"), Ok("sub-2"));
