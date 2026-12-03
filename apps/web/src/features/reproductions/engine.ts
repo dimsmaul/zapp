@@ -9,6 +9,8 @@ const MIN_VALUE_LENGTH = 4;
 const REDACTED = "[REDACTED]";
 // Set by the HTTP client itself, or HTTP/2 pseudo-headers.
 const SKIPPED_HEADERS = /^(host|content-length|connection|accept-encoding|transfer-encoding|:.*)$/i;
+// The HTTP plugin drops these unless its unsafe-headers feature is on, so say so instead of failing silently.
+const UNSENDABLE_HEADERS = /^(cookie|origin|referer)$/i;
 
 type Part = Record<string, unknown> | undefined;
 type Path = (string | number)[];
@@ -193,6 +195,7 @@ export function prepare(step: Step, options: RunOptions, responses: Map<string, 
   const sent = new Map<string, Header>();
   for (const header of headers) {
     if (SKIPPED_HEADERS.test(header.name)) continue;
+    if (UNSENDABLE_HEADERS.test(header.name)) { notes.push(`${header.name} cannot be sent by the desktop app; a server that checks it may answer 401 or 403.`); continue; }
     if (header.value === REDACTED) { notes.push(`${header.name} was hidden when recorded; add it under Header overrides.`); continue; }
     sent.set(header.name.toLowerCase(), header);
   }
@@ -200,7 +203,7 @@ export function prepare(step: Step, options: RunOptions, responses: Map<string, 
   // Overrides usually carry credentials, so they only go to the target, or to the recorded page's own origin.
   // A call to any other host goes out without them.
   const trusted = [parseTarget(options.targetOrigin), step.pageOrigin].filter(Boolean);
-  const overrides = options.headers.filter((header) => header.name.trim());
+  const overrides = options.headers.filter((header) => header.name.trim() && !UNSENDABLE_HEADERS.test(header.name.trim()));
   if (trusted.includes(originOf(finalUrl))) {
     for (const header of overrides) sent.set(header.name.trim().toLowerCase(), { name: header.name.trim(), value: header.value });
   } else if (overrides.length) {

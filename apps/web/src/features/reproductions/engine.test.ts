@@ -76,6 +76,13 @@ test("the replay keeps the recorded timeline: overlap runs in parallel, a sequen
   expect(planned.off).toBeUndefined();
 });
 
+test("headers the desktop app cannot send are left out with a note", () => {
+  const next = step({ pageOrigin: "https://api.example.com", headers: [{ name: "Cookie", value: "a=1" }, { name: "Accept", value: "*/*" }] });
+  const prepared = prepare(next, { targetOrigin: "", headers: [{ name: "Origin", value: "https://x.test" }] }, new Map());
+  expect(prepared.headers.map((header) => header.name)).toEqual(["Accept"]);
+  expect(prepared.notes.join(" ")).toContain("Cookie cannot be sent");
+});
+
 test("short values are not treated as shared", () => {
   expect(bindingsFor(step({ url: "https://x.test/a/12" }), [{ id: "a", response: { id: 12 } }])).toEqual([]);
   expect(retarget("https://a.test/p?q=1", "http://localhost:3000/")).toBe("http://localhost:3000/p?q=1");
