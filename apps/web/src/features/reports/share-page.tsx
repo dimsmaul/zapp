@@ -440,7 +440,10 @@ export function SharePage() {
               </div>
               <TabsContent value={view} className="flex min-h-0 flex-1 flex-col">
                 {view === "info" ? (
-                  <div className="min-h-0 flex-1 overflow-auto max-lg:max-h-[70svh]"><InfoPanel environment={environment} createdAt={createdAt} /></div>
+                  <div className="min-h-0 flex-1 overflow-auto max-lg:max-h-[70svh]"><InfoPanel
+                    environment={environment} createdAt={createdAt} summary={events.data?.pages[0]?.summary}
+                    onSeek={attachmentType === "video" ? (seconds) => seekVideo(video.current, seconds) : undefined}
+                  /></div>
                 ) : (<>
                 <div className="flex flex-wrap items-center gap-3 border-b px-4 py-2">
                   <div className="relative min-w-32 flex-1">

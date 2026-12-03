@@ -1,6 +1,7 @@
 import { Info } from "lucide-react";
 import { EmptyState } from "@/components/empty-state";
-import type { Environment } from "./api";
+import type { Diagnosis, Environment } from "./api";
+import { clock } from "./player";
 
 // Plain dateStyle/timeStyle plus a time zone is fine. Adding options such as timeZoneName throws a TypeError when
 // this module loads, which takes the whole report page down.
@@ -29,12 +30,45 @@ function timestamp(environment: Environment, createdAt: string) {
   return `${utc} (${local} ${gmt(environment.utcOffsetMinutes)} where it was recorded)`;
 }
 
-/** The Info tab: when, where and on what the Zapp was recorded. */
-export function InfoPanel({ environment, createdAt }: { environment: Environment | null; createdAt: string }) {
+/** What went wrong, from the server's summary. Times jump the video there when there is one. */
+function DiagnosisList({ summary, onSeek }: { summary: Diagnosis; onSeek?: (seconds: number) => void }) {
+  const { failedStep, firstError, failures, lastAction } = summary;
+  if (!failedStep && !firstError && failures.length === 0) return null;
+  const at = (moment: { offsetMs: number }) => {
+    const time = clock(moment.offsetMs / 1000);
+    return onSeek
+      ? <button type="button" className="h-fit shrink-0 font-mono text-xs text-muted-foreground underline underline-offset-4" onClick={() => onSeek(moment.offsetMs / 1000)}>{time}</button>
+      : <span className="shrink-0 font-mono text-xs text-muted-foreground">{time}</span>;
+  };
+  const item = "flex gap-2 py-1 text-sm [overflow-wrap:anywhere]";
+  return (
+    <section className="grid gap-1 border-b px-4 py-3" aria-label="What went wrong">
+      <h3 className="text-xs text-muted-foreground">What went wrong</h3>
+      {failedStep && <p className={item}>{at(failedStep)}<span>Step failed: {failedStep.label}{failedStep.message && <span className="block text-muted-foreground">{failedStep.message}</span>}</span></p>}
+      {firstError && (
+        <p className={item}>{at(firstError)}<span>
+          {summary.consoleErrors === 1 ? "Console error" : `First of ${summary.consoleErrors} console errors`}: {firstError.message}
+        </span></p>
+      )}
+      {failures.map((failure) => (
+        <p key={failure.eventId} className={item}>{at(failure)}<span>{[failure.method, failure.status ?? "failed", failure.url].filter(Boolean).join(" ")}</span></p>
+      ))}
+      {summary.failedRequests > failures.length && <p className="text-xs text-muted-foreground">{summary.failedRequests - failures.length} more failed requests in the Network tab.</p>}
+      {lastAction && <p className={item}>{at(lastAction)}<span>Last action before it: {lastAction.label ?? "unlabelled"}</span></p>}
+    </section>
+  );
+}
+
+/** The Info tab: what went wrong, then when, where and on what the Zapp was recorded. */
+export function InfoPanel({ environment, createdAt, summary, onSeek }: {
+  environment: Environment | null; createdAt: string; summary?: Diagnosis | null; onSeek?: (seconds: number) => void;
+}) {
+  const diagnosis = summary && <DiagnosisList summary={summary} onSeek={onSeek} />;
   if (!environment) {
-    return (
+    return (<>
+      {diagnosis}
       <EmptyState icon={Info} title="No device information" description="This Zapp was recorded before device details were captured, or without the extension." className="m-4" />
-    );
+    </>);
   }
   const rows: [string, React.ReactNode][] = [
     ["Timestamp", timestamp(environment, createdAt)],
@@ -50,7 +84,8 @@ export function InfoPanel({ environment, createdAt }: { environment: Environment
     )],
     ["Page title", environment.title],
   ];
-  return (
+  return (<>
+    {diagnosis}
     <dl className="grid divide-y px-4">
       {rows.filter(([, value]) => value).map(([label, value]) => (
         <div key={label} className="grid gap-0.5 py-3">
@@ -59,5 +94,5 @@ export function InfoPanel({ environment, createdAt }: { environment: Environment
         </div>
       ))}
     </dl>
-  );
+  </>);
 }

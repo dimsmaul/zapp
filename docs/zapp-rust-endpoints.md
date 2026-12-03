@@ -86,6 +86,7 @@ These routes cover workspace setup, signed-in capture, report management, and sh
 - Create or patch a capture key with `{"allowedOrigins":["https://app.example.com"]}`. Save the plaintext key from the create response. The embed client supplies it in `X-Crikket-Public-Key` alongside the browser `Origin`. The token issued by the embed API goes in `X-Crikket-Capture-Token` for upload-session creation and `X-Crikket-Capture-Finalize-Token` for finalization.
 - Start an extension upload with `{"attachmentType":"screenshot","captureContentType":"image/png","hasDebuggerPayload":true}`. Include an `Idempotency-Key` to reuse the draft with the same payload. The response includes `bugReportId`, `captureUpload`, and an optional `debuggerUpload`. Signed-in clients PUT the bytes to `/api/v1/captures/{id}/upload/capture` and `/upload/debugger` with the bearer token, and the server streams them to storage; only the embed widget PUTs to the signed URLs. Finalize by ID with an optional `{"debuggerContentEncoding":"gzip"}` JSON body. Uncompressed debugger JSON uses `identity`. The embed finalize body also includes the draft `id`.
 - List reports in the active workspace. The report, events, and network list endpoints accept `limit` and `cursor` and return `items` and `nextCursor`. Pass the returned cursor unchanged. Use an event's `id` from the network list as `request_id` in the detail route.
+- The events and network list responses also return `summary` once the worker has processed the diagnostic data, and `null` before that or for reports processed before summaries existed. It lists `consoleErrors` and the `firstError`, `failedRequests` and the first five `failures` (status 400 or higher, or a request that never completed), a `failedStep` from an automated test (the innermost failed step), and the `lastAction` before the first of these. Each entry carries the `eventId` and `offsetMs` it refers to. The worker builds it from the event summaries, which are already scrubbed, and no LLM is involved.
 - Patch a report with one or more of `title`, `description`, and `visibility`. `private` lets every workspace member open the report, `restricted` limits it to the reporter, workspace owners and admins, and the members it was shared with, and `public` lets anyone with the link open it. Restricted reports are also hidden from other members' report lists and from MCP.
 - Workspace owners, admins, and the signed-in reporter can manage a report. Create a share link with `{}` for the seven-day default or set `expiresInSeconds` from 60 seconds to 30 days. Send `X-Zapp-Share-Token: <token>` to read a report or debugger data using the link. Revocation blocks new playback URLs issued through that token. URLs already issued expire after five minutes.
 
@@ -99,7 +100,7 @@ Connect an MCP client with configurable HTTP headers to `http://127.0.0.1:8080/m
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `get_report` | `reportId` | Title, description, attachment type, and debugger status |
+| `get_report` | `reportId` | Title, description, attachment type, debugger status, and `summary` (what went wrong) |
 | `list_report_events` | `reportId`, optional `limit` and `cursor` | Paginated action, console, and network summaries |
 | `list_network_requests` | `reportId`, optional `limit` and `cursor` | Paginated network summaries and event IDs |
 | `get_network_request` | `reportId`, `requestId` | Captured network detail for the event ID from the network list |
@@ -227,6 +228,7 @@ erDiagram
         string visibility
         object media
         string debuggerStatus
+        object summary
         date createdAt
     }
     SHARE_LINK {
