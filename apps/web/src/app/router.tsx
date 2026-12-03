@@ -41,11 +41,13 @@ const login = createRoute({
   // ref=extension: the Zapp extension opened this page to sign in; state comes back to it.
   // next: a page to return to after signing in (only recording links use it).
   // error: why an SSO sign-in came back without signing in (one of a fixed set of codes).
-  validateSearch: (search: Record<string, unknown>): { ref?: string; state?: string; next?: string; error?: string } => ({
+  // signed_out: just signed out, so do not sign straight back in through a Kratos session.
+  validateSearch: (search: Record<string, unknown>): { ref?: string; state?: string; next?: string; error?: string; signed_out?: boolean } => ({
     ref: typeof search.ref === "string" ? search.ref : undefined,
     state: typeof search.state === "string" ? search.state : undefined,
     next: typeof search.next === "string" && /^\/r\/[\w-]{1,128}$/.test(search.next) ? search.next : undefined,
     error: typeof search.error === "string" ? search.error : undefined,
+    signed_out: search.signed_out === 1 || search.signed_out === "1" || search.signed_out === true ? true : undefined,
   }),
   component: lazyRouteComponent(() => import("@/features/auth/page"), "AuthPage"),
 });

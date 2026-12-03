@@ -103,11 +103,13 @@ function WorkspaceNavigation() {
     onSettled: async () => {
       queryClient.clear();
       setSession(null);
-      // With Kratos, end its session too, or the sign-in page would sign straight back in.
-      const kratosLogout = kratos && await fetch(`${kratos}/self-service/logout/browser`, { credentials: "include", headers: { Accept: "application/json" } })
+      // With Kratos, end its session too. Either way /login is told not to sign straight back in, in case Kratos'
+      // sign-out did not go through.
+      const signedOut = `${window.location.origin}/login?signed_out=1`;
+      const kratosLogout = kratos && await fetch(`${kratos}/self-service/logout/browser?return_to=${encodeURIComponent(signedOut)}`, { credentials: "include", headers: { Accept: "application/json" } })
         .then((response) => (response.ok ? response.json() : null)).then((data) => data?.logout_url as string | undefined, () => undefined);
       if (kratosLogout) return window.location.assign(kratosLogout);
-      await navigate({ to: "/login", replace: true });
+      await navigate({ to: "/login", search: { signed_out: kratos ? true : undefined }, replace: true });
     },
   });
 

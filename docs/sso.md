@@ -64,7 +64,9 @@ To cut their access at once:
 
 ## The company workspace's owner
 
-The first person to sign in with the admin role becomes **owner** of the company workspace. Owners can change roles and delete the workspace in Zapp. Later admins are admins. An owner stays owner whatever the provider's roles say later. To hand ownership over, change roles in Zapp.
+When the company workspace has no owner, the next person to sign in with the admin role becomes its **owner**. Owners can change roles and delete the workspace in Zapp. That ownership lasts only while the provider says they are an admin: if they sign in without the role, they become a member, and the next admin to sign in becomes owner. An owner set by hand in the database (`role: "owner"` in `workspace_members`, without `ssoOwner`) stays owner whatever the provider says. Zapp has no ownership transfer yet.
+
+Changing `ZAPP_OIDC_ISSUER` (or `ZAPP_KRATOS_PUBLIC_URL`) after people have signed in is not supported: the URL identifies their accounts, so everyone would be refused and a second company workspace created.
 
 ## How accounts are matched
 
@@ -115,10 +117,19 @@ Kratos needs:
 
 - `allowed_return_urls` that include the web app's origin.
 - **CORS** on the public API for the web app's origin, with credentials, methods `GET`/`POST` and headers `Content-Type`/`Accept`. The pages call Kratos from the browser and submit as JSON.
-- **The web app and Kratos on the same site**, for example `zapp.example.com` and `sso.example.com`, with the session cookie's domain set to the parent domain. The Zapp server reads the `ory_kratos_session` cookie and asks Kratos `/sessions/whoami` who it belongs to. It only accepts that exchange from the web app's own `Origin`, because the cookie also reaches every other subdomain.
+- **The web app and Kratos on the same site**, for example `zapp.example.com` and `sso.example.com`, with the session cookie's domain set to the parent domain. The Zapp server reads the `ory_kratos_session` cookie (it must keep that name) and asks Kratos `/sessions/whoami` who it belongs to.
 - **An identity schema** with `traits.email` (the login identifier, and verifiable) and, optionally, `traits.name`.
+- `logout.after` / `default_browser_return_url` set to the web app's `/login`.
 
-Accounts are linked by email only when Kratos lists the address as verified. Signing out of Zapp also signs out of Kratos.
+**Everyone who registers at Kratos and verifies their email becomes a member of the company workspace.** A member can open every report that isn't restricted. Without a verified email, Zapp refuses the sign-in. If registration should not mean membership, turn registration off in Kratos and create accounts with the admin API.
+
+Signing out of Zapp also signs out of Kratos.
+
+**The shared cookie.** Every host under the cookie's domain receives the Kratos session cookie.
+- **Origin check.** The exchange only accepts requests whose `Origin` is the web app's. That stops other pages from triggering it in the visitor's browser (CSRF), but not a server on a sibling host replaying a cookie it received.
+- **Two session cookies.** A request carrying two session cookies is refused. This stops a sibling host from planting its own cookie next to the visitor's.
+- **Extension handoff.** In Kratos mode the browser extension is only connected after the person confirms which account it gets.
+- **Recommended:** keep the cookie's domain as narrow as possible, for example put Kratos and Zapp under `*.zapp.example.com`, and do not run untrusted sites on sibling hosts.
 
 ## Not yet tested here
 

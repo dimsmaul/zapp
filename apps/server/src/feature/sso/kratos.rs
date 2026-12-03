@@ -46,11 +46,14 @@ pub(super) async fn exchange(State(state): State<AppState>, headers: HeaderMap) 
     if headers.get(header::ORIGIN).and_then(|value| value.to_str().ok()) != Some(state.web_origin.as_str()) {
         return Err(WRONG_ORIGIN);
     }
-    let cookie = headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok())
+    // Exactly one session cookie. A second one is what another subdomain sets to sign this browser into its own
+    // account (it would be sent first, for a longer path), so two are refused rather than guessed between.
+    let cookies: Vec<&str> = headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok())
         .flat_map(|cookies| cookies.split(';'))
-        .find_map(|cookie| cookie.trim().strip_prefix("ory_kratos_session="))
-        .filter(|value| !value.is_empty() && value.len() <= 4096)
-        .ok_or(NO_KRATOS_SESSION)?;
+        .filter_map(|cookie| cookie.trim().strip_prefix("ory_kratos_session="))
+        .collect();
+    let [cookie] = cookies[..] else { return Err(NO_KRATOS_SESSION) };
+    if cookie.is_empty() || cookie.len() > 4096 { return Err(NO_KRATOS_SESSION); }
     let response = kratos.http.get(format!("{}/sessions/whoami", kratos.config.public_url))
         .header(header::COOKIE, format!("ory_kratos_session={cookie}"))
         .header(header::ACCEPT, "application/json")
@@ -62,6 +65,9 @@ pub(super) async fn exchange(State(state): State<AppState>, headers: HeaderMap) 
     }
     let whoami: Value = response.json().await.map_err(|_| UNAVAILABLE)?;
     let identity = kratos_identity(&whoami).ok_or(NO_KRATOS_SESSION)?;
+    // Anyone can register at Kratos, and signing in here makes them a member of the company workspace. Only an
+    // address they have proven they own gets in.
+    if identity.email_verified != Some(true) { return Err(EMAIL_UNVERIFIED); }
     let (user, workspace) = match sign_in(&state.db, &kratos.config.company(), &identity).await {
         Ok(found) => found,
         Err(AccountError::LinkedElsewhere) => return Err(ACCOUNT_LINKED),

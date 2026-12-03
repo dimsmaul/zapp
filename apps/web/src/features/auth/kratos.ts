@@ -43,7 +43,8 @@ export function nextStep(type: FlowType, status: number, data: Record<string, un
   if (status === 422 && typeof data.redirect_browser_to === "string") return { go: data.redirect_browser_to };
   // Expired flow, or a CSRF problem: start over.
   if (status === 410 || status === 403 || status === 404) return { restart: true };
-  if (status === 400) return { flow: data as unknown as Flow };
+  // A 400 is usually the flow again, with what to fix. Without one (already signed in at Kratos), go on to Zapp.
+  if (status === 400) return data.ui ? { flow: data as unknown as Flow } : { go: done };
   if (status !== 200) return { error: "Sign-in is unavailable. Try again in a moment." };
   const next = (data.continue_with as ContinueWith[] | undefined) ?? [];
   const redirect = next.find((item) => item.action === "redirect_browser_to")?.redirect_browser_to;

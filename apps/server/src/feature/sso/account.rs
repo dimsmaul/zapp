@@ -69,19 +69,23 @@ pub(crate) async fn sign_in(db: &Database, company: &Company<'_>, identity: &Ide
     let workspace = company_workspace(db, company).await?;
     let role = if identity.roles.iter().any(|role| role == company.admin_role) { "admin" } else { "member" };
     let members = db.collection::<Document>("workspace_members");
-    // An owner is never demoted: the filter skips them, and the upsert then hits the unique member index.
+    // An owner made in Zapp is never demoted: the filter skips them, and the upsert then hits the unique member
+    // index. An owner made by the promotion below (`ssoOwner`) is only an owner while the provider says admin.
     match members.update_one(
-        doc! { "workspaceId": &workspace, "userId": &user_id, "role": { "$ne": "owner" } },
-        doc! { "$set": { "role": role }, "$setOnInsert": { "_id": ObjectId::new().to_hex(), "createdAt": DateTime::now() } },
+        doc! { "workspaceId": &workspace, "userId": &user_id, "$or": [{ "role": { "$ne": "owner" } }, { "ssoOwner": true }] },
+        doc! {
+            "$set": { "role": role }, "$unset": { "ssoOwner": "" },
+            "$setOnInsert": { "_id": ObjectId::new().to_hex(), "createdAt": DateTime::now() },
+        },
     ).upsert(true).await {
         Ok(_) => {}
         Err(error) if duplicate_key(&error) => {}
         Err(error) => return Err(error.into()),
     }
-    // Roles and deleting the workspace need an owner, so the first admin to sign in becomes one.
-    // ponytail: two first admins at the same moment can both become owner; harmless, and a transaction fixes it.
+    // Roles and deleting the workspace need an owner, so an admin signing in to a workspace without one becomes it.
+    // ponytail: two admins at the same moment can both become owner, until either signs in without the role.
     if role == "admin" && members.find_one(doc! { "workspaceId": &workspace, "role": "owner" }).await?.is_none() {
-        members.update_one(doc! { "workspaceId": &workspace, "userId": &user_id }, doc! { "$set": { "role": "owner" } }).await?;
+        members.update_one(doc! { "workspaceId": &workspace, "userId": &user_id }, doc! { "$set": { "role": "owner", "ssoOwner": true } }).await?;
     }
     Ok((user_id, workspace))
 }
@@ -147,7 +151,11 @@ mod tests {
         let (again, same) = sign_in(&db, &config().company(), &identity("sub-1", "ana@acme.test", &["zapp-admin"])).await.unwrap();
         assert_eq!((&again, &same), (&user, &workspace));
         assert_eq!(role(user.clone(), workspace.clone()).await, "owner");
-        // ...and keeps ownership whatever the provider's roles say.
+        // ...for as long as the provider says they are an admin: ownership given this way goes with the role.
+        sign_in(&db, &config().company(), &identity("sub-1", "ana@acme.test", &[])).await.unwrap();
+        assert_eq!(role(user.clone(), workspace.clone()).await, "member");
+        // An owner set in Zapp itself keeps ownership whatever the provider's roles say.
+        members.update_one(doc! { "userId": &user }, doc! { "$set": { "role": "owner" } }).await.unwrap();
         sign_in(&db, &config().company(), &identity("sub-1", "ana@acme.test", &[])).await.unwrap();
         assert_eq!(role(user.clone(), workspace.clone()).await, "owner");
         // Later admins are admins; losing the role makes them members again.

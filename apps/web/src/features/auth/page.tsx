@@ -25,7 +25,7 @@ export function AuthPage() {
   const setSession = useSession((state) => state.setSession);
   const [mode, setMode] = useState<"login" | "register">("login");
   const registering = mode === "register";
-  const { ref, state, next, error } = useSearch({ from: "/login" });
+  const { ref, state, next, error, signed_out: signedOut } = useSearch({ from: "/login" });
   const config = useAuthConfig();
   const sso = config.data?.sso ?? null;
   // After SSO, come back here for the extension handoff, or go on to the recording link, or home.
@@ -55,12 +55,14 @@ export function AuthPage() {
   const kratos = config.data?.kratos ?? null;
   const kratosSession = useMutation({ mutationFn: exchangeKratos, onSuccess: signedIn, retry: false });
   useEffect(() => {
-    if (kratos && !isActive(current) && kratosSession.isIdle) kratosSession.mutate();
-  }, [kratos, current, kratosSession]);
-  // Already signed in on this site: connect the extension without asking again.
+    if (kratos && !signedOut && !isActive(current) && kratosSession.isIdle) kratosSession.mutate();
+  }, [kratos, signedOut, current, kratosSession]);
+  // Already signed in on this site: connect the extension without asking again. With Kratos, ask first: its cookie
+  // can come from another subdomain, so the person confirms which account the extension gets.
   useEffect(() => {
-    if (forExtension && isActive(current) && handoff.isIdle) handoff.mutate(current.token);
-  }, [forExtension, current, handoff]);
+    // Wait for the config: until it answers, a Kratos server looks like a password one.
+    if (!config.isPending && !kratos && forExtension && isActive(current) && handoff.isIdle) handoff.mutate(current.token);
+  }, [config.isPending, kratos, forExtension, current, handoff]);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -96,7 +98,10 @@ export function AuthPage() {
               {kratosSession.isError && !(kratosSession.error instanceof ApiError && kratosSession.error.status === 401) && (
                 <Alert variant="destructive"><AlertDescription>{errorMessage(kratosSession.error)}</AlertDescription></Alert>
               )}
-              {kratosSession.isPending || kratosSession.isSuccess ? <p className="text-center text-muted-foreground">Signing you in…</p> : <>
+              {forExtension && isActive(current) && handoff.isIdle ? (
+                <Button size="lg" onClick={() => handoff.mutate(current.token)}>Connect the extension as {current.user.email}</Button>
+              ) : forExtension && isActive(current) ? null
+              : kratosSession.isPending ? <p className="text-center text-muted-foreground">Signing you in…</p> : <>
                 <Button asChild size="lg"><a href={`/auth/login?return=${encodeURIComponent(back)}`}>Sign in</a></Button>
                 <Button asChild size="lg" variant="outline"><a href={`/auth/registration?return=${encodeURIComponent(back)}`}>Create an account</a></Button>
               </>}

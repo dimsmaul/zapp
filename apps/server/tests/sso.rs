@@ -233,6 +233,7 @@ async fn fake_kratos() -> String {
         let (id, email, verified) = match cookie {
             "ory_kratos_session=ana" => ("kratos-ana", "ana@acme.test", true),
             "ory_kratos_session=unverified" => ("kratos-pw", "pw@acme.test", false),
+            "ory_kratos_session=stranger" => ("kratos-new", "new@acme.test", false),
             _ => return Err(StatusCode::UNAUTHORIZED),
         };
         Ok(Json(json!({ "active": true, "identity": {
@@ -279,9 +280,16 @@ async fn kratos_session_becomes_a_zapp_session() {
     let company = database.collection::<mongodb::bson::Document>("workspaces").find_one(doc! { "ssoIssuer": &kratos }).await.unwrap().unwrap();
     assert_eq!(session["workspaceId"], company.get_str("_id").unwrap());
 
-    // An address Kratos has not verified never claims an existing account.
+    // An address Kratos has not verified never claims an existing account...
     let (status, body) = exchange(Some(&web), Some("unverified")).await;
     assert_eq!((status, body["code"].clone()), (StatusCode::FORBIDDEN, json!("EMAIL_UNVERIFIED")));
+    // ...nor joins the company workspace: anyone can register at Kratos.
+    let (status, body) = exchange(Some(&web), Some("stranger")).await;
+    assert_eq!((status, body["code"].clone()), (StatusCode::FORBIDDEN, json!("EMAIL_UNVERIFIED")));
+    assert!(database.collection::<mongodb::bson::Document>("users").find_one(doc! { "email": "new@acme.test" }).await.unwrap().is_none());
+    // A second session cookie (set by another subdomain to sign this browser into its account) is refused.
+    let (status, body) = exchange(Some(&web), Some("ana; ory_kratos_session=stranger")).await;
+    assert_eq!((status, body["code"].clone()), (StatusCode::UNAUTHORIZED, json!("NO_KRATOS_SESSION")));
     database.drop().await.unwrap();
 }
 

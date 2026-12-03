@@ -32,4 +32,6 @@ test("what to do after Kratos answers", () => {
   expect(nextStep("login", 410, {}, "/x")).toEqual({ restart: true });
   expect(nextStep("login", 403, {}, "/x")).toEqual({ restart: true });
   expect(nextStep("login", 500, {}, "/x")).toEqual({ error: "Sign-in is unavailable. Try again in a moment." });
+  // Already signed in at Kratos (an old or second-tab form): no flow to show, so go on to Zapp.
+  expect(nextStep("login", 400, { error: { id: "session_already_available" } }, "/auth/session")).toEqual({ go: "/auth/session" });
 });
