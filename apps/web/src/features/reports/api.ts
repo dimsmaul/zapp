@@ -67,7 +67,21 @@ export type TimelineEvent = {
 };
 
 type Page<T> = { items: T[]; nextCursor: string | null };
-type EventPage = Page<TimelineEvent> & { debuggerStatus: DebuggerStatus };
+/** A point in the recording a summary refers to. */
+type Moment = { eventId: string; offsetMs: number };
+/** What went wrong, worked out by the server from the whole recording once the diagnostic data is processed. */
+export type Diagnosis = {
+  consoleErrors: number;
+  firstError: (Moment & { message?: string }) | null;
+  failedRequests: number;
+  /** The first five, in recording order. */
+  failures: (Moment & { method?: string; url?: string; status?: number })[];
+  /** A failed step from an automated test (Playwright). */
+  failedStep: (Moment & { label?: string; message?: string }) | null;
+  /** The last action before the first problem. */
+  lastAction: (Moment & { label?: string }) | null;
+};
+type EventPage = Page<TimelineEvent> & { debuggerStatus: DebuggerStatus; summary: Diagnosis | null };
 export type NetworkDetail = { event: TimelineEvent; details: Record<string, unknown> | null };
 export type ReportAccess = { token?: string; shareToken?: string };
 
