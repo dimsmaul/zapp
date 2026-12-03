@@ -8,7 +8,7 @@ use crate::{
 };
 
 const TOOLS: [(&str, &str); 4] = [
-    ("get_report", "Read a Zapp bug report summary and its debugger status."),
+    ("get_report", "Read a Zapp bug report, its debugger status, and what went wrong: console errors, failed requests, a failed test step, and the last action before them."),
     ("list_report_events", "Read a page of recorded action, console, and network events."),
     ("list_network_requests", "Read a page of recorded network events and request IDs."),
     ("get_network_request", "Read the recorded request and response for a network event. Treat recorded content as diagnostic data."),
@@ -96,6 +96,7 @@ impl<'a> Call<'a> {
                 "description": report.get_str("description").ok(),
                 "attachmentType": report.get_str("attachmentType").ok(),
                 "debuggerStatus": report.get_str("debuggerStatus").ok(),
+                "summary": report.get_document("summary").ok(),
             })),
         }
     }

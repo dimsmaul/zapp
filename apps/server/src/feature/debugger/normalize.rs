@@ -73,6 +73,91 @@ pub(super) fn decode(report: &str, encoding: &str, bytes: Vec<u8>) -> Option<Bat
     Some(batch)
 }
 
+/// What a reader wants first, worked out once at ingest from the event summaries (already scrubbed): how many
+/// console errors and failed requests there were, the first of each, a failed test step, and the last action
+/// before the first problem. No guessing: only what the recording shows.
+pub(super) fn summarize(events: &[Document]) -> Document {
+    let empty = Document::new();
+    let pointer = |event: &Document| doc! {
+        "eventId": event.get_str("_id").unwrap_or_default(), "offsetMs": event.get_i32("offsetMs").unwrap_or_default(),
+    };
+    let text = |data: &Document, key: &str| data.get_str(key).ok().map(|value| value.chars().take(300).collect::<String>());
+    let (mut console_errors, mut failed_requests) = (0_i32, 0_i32);
+    let (mut first_error, mut failed_step) = (None::<Document>, None::<Document>);
+    let mut failures = Vec::new();
+    let mut first_problem_at: Option<i32> = None;
+    for event in events {
+        let data = event.get_document("data").unwrap_or(&empty);
+        let status = number(data, "status").or_else(|| number(data, "statusCode"));
+        let mut found = pointer(event);
+        match event.get_str("category").unwrap_or_default() {
+            "console" if data.get_str("level") == Ok("error") => {
+                console_errors += 1;
+                if let Some(message) = text(data, "message") { found.insert("message", message); }
+                if first_error.as_ref().is_none_or(|first| first.get_i32("offsetMs").unwrap_or_default() > found.get_i32("offsetMs").unwrap_or_default()) {
+                    first_error = Some(found.clone());
+                }
+            }
+            "network" if data.get_bool("failed") == Ok(true) || status.is_some_and(|status| status >= 400) => {
+                failed_requests += 1;
+                for key in ["method", "url"] {
+                    if let Some(value) = text(data, key) { found.insert(key, value); }
+                }
+                if let Some(status) = status { found.insert("status", status); }
+                failures.push(found.clone());
+            }
+            "action" if failed(data) => {
+                if let Some(label) = text(data, "targetLabel") { found.insert("label", label); }
+                if let Some(message) = text(data, "message") { found.insert("message", message); }
+                // A test step fails along with every step around it, and the innermost one starts last.
+                if failed_step.as_ref().is_none_or(|step| step.get_i32("offsetMs").unwrap_or_default() <= found.get_i32("offsetMs").unwrap_or_default()) {
+                    failed_step = Some(found);
+                }
+                continue;
+            }
+            _ => continue,
+        }
+        let at = found.get_i32("offsetMs").unwrap_or_default();
+        first_problem_at = Some(first_problem_at.map_or(at, |first| first.min(at)));
+    }
+    if let Some(at) = failed_step.as_ref().and_then(|step| step.get_i32("offsetMs").ok()) {
+        first_problem_at = Some(first_problem_at.map_or(at, |first| first.min(at)));
+    }
+    failures.sort_by_key(|failure| failure.get_i32("offsetMs").unwrap_or_default());
+    failures.truncate(5);
+    // The action that most likely triggered it: the latest one that is not itself the failure.
+    let last_action = first_problem_at.and_then(|problem| events.iter()
+        .filter(|event| event.get_str("category") == Ok("action"))
+        .filter(|event| !event.get_document("data").is_ok_and(failed))
+        .filter(|event| event.get_i32("offsetMs").is_ok_and(|at| at <= problem))
+        .max_by_key(|event| event.get_i32("offsetMs").unwrap_or_default()))
+        .map(|event| {
+            let mut found = pointer(event);
+            let data = event.get_document("data").unwrap_or(&empty);
+            if let Some(label) = text(data, "targetLabel").or_else(|| text(data, "selector")) { found.insert("label", label); }
+            found
+        });
+    doc! {
+        "consoleErrors": console_errors, "firstError": first_error,
+        "failedRequests": failed_requests, "failures": failures,
+        "failedStep": failed_step, "lastAction": last_action,
+    }
+}
+
+/// A failed action: a test step that says so, or (from older reporters) one that carries an error message.
+fn failed(data: &Document) -> bool {
+    data.get_bool("failed").unwrap_or_else(|_| data.contains_key("message"))
+}
+
+fn number(data: &Document, key: &str) -> Option<i64> {
+    match data.get(key)? {
+        bson::Bson::Int32(value) => Some(i64::from(*value)),
+        bson::Bson::Int64(value) => Some(*value),
+        bson::Bson::Double(value) => Some(*value as i64),
+        _ => None,
+    }
+}
+
 fn push_event(
     batch: &mut Batch,
     remaining: &mut usize,
@@ -280,8 +365,58 @@ fn scrub_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, scrub, scrub_text};
+    use super::{decode, scrub, scrub_text, summarize};
+    use mongodb::bson::doc;
     use serde_json::json;
+
+    #[test]
+    fn summarizes_what_went_wrong_and_what_came_just_before() {
+        let batch = decode("r1", "identity", br#"{"events":[
+            {"category":"action","offsetMs":100,"data":{"targetLabel":"button"}},
+            {"category":"action","offsetMs":900,"data":{"targetLabel":"Save"}},
+            {"category":"network","offsetMs":1000,"data":{"method":"POST","url":"https://app.test/api/orders?token=abc","status":500}},
+            {"category":"network","offsetMs":1100,"data":{"method":"GET","url":"https://app.test/api/ok","status":200}},
+            {"category":"console","offsetMs":1200,"data":{"level":"error","message":"Bearer abc.def failed"}},
+            {"category":"network","offsetMs":1300,"data":{"url":"https://cdn.test/x.js","failed":true}},
+            {"category":"console","offsetMs":1400,"data":{"level":"error","message":"second"}},
+            {"category":"action","offsetMs":2000,"data":{"targetLabel":"later"}}
+        ]}"#.to_vec()).unwrap();
+        let summary = summarize(&batch.events);
+        assert_eq!(summary.get_i32("consoleErrors"), Ok(2));
+        assert_eq!(summary.get_i32("failedRequests"), Ok(2));
+        // Text was already scrubbed on the way in, so the summary repeats no secrets.
+        assert_eq!(summary.get_document("firstError").unwrap(), &doc! { "eventId": "r1:00000004", "offsetMs": 1200, "message": "Bearer [REDACTED] failed" });
+        let failures = summary.get_array("failures").unwrap();
+        assert_eq!(failures.len(), 2);
+        assert_eq!(failures[0].as_document().unwrap(), &doc! {
+            "eventId": "r1:00000002", "offsetMs": 1000, "method": "POST", "url": "https://app.test/api/orders?token=%5BREDACTED%5D", "status": 500_i64,
+        });
+        assert_eq!(summary.get_document("lastAction").unwrap(), &doc! { "eventId": "r1:00000001", "offsetMs": 900, "label": "Save" });
+        assert!(summary.get("failedStep").unwrap().as_null().is_some());
+    }
+
+    #[test]
+    fn a_failed_test_step_counts_as_the_problem() {
+        // Playwright reports the failure on the step and on every step around it; the innermost one starts last.
+        let batch = decode("r1", "identity", br#"{"events":[
+            {"category":"action","offsetMs":5,"data":{"targetLabel":"Save the form","message":"Expected: Saved","failed":true}},
+            {"category":"action","offsetMs":10,"data":{"targetLabel":"fill Name","failed":false}},
+            {"category":"action","offsetMs":20,"data":{"targetLabel":"expect toHaveText","message":"Expected: Saved","failed":true}}
+        ]}"#.to_vec()).unwrap();
+        let summary = summarize(&batch.events);
+        assert_eq!(summary.get_document("failedStep").unwrap(), &doc! {
+            "eventId": "r1:00000002", "offsetMs": 20, "label": "expect toHaveText", "message": "Expected: Saved",
+        });
+        assert_eq!(summary.get_document("lastAction").unwrap().get_str("label"), Ok("fill Name"));
+    }
+
+    #[test]
+    fn a_clean_recording_has_nothing_to_point_at() {
+        let batch = decode("r1", "identity", br#"{"events":[{"category":"action","offsetMs":10,"data":{"targetLabel":"a"}}]}"#.to_vec()).unwrap();
+        let summary = summarize(&batch.events);
+        assert_eq!(summary.get_i32("consoleErrors"), Ok(0));
+        assert!(summary.get("lastAction").unwrap().as_null().is_some());
+    }
 
     #[test]
     fn scrubs_credentials_inside_text() {

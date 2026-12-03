@@ -104,7 +104,10 @@ async fn process_job(db: &Database, storage: &Storage) -> Result<bool> {
                 .update_one(claim.clone(), update.clone()).session(&mut *tx).await?;
             if updated.matched_count == 0 { return Ok(()); }
             let mut set = doc! { "debuggerStatus": *status };
-            if let Outcome::Ready(Batch { duration_ms: Some(ms), .. }) = outcome { set.insert("durationMs", *ms); }
+            if let Outcome::Ready(batch) = outcome {
+                if let Some(ms) = batch.duration_ms { set.insert("durationMs", ms); }
+                set.insert("summary", normalize::summarize(&batch.events));
+            }
             let report = db.collection::<Document>("reports")
                 .update_one(report.clone(), doc! { "$set": set })
                 .session(&mut *tx).await?;

@@ -23,6 +23,7 @@ pub(crate) async fn page(
         "items": items,
         "nextCursor": cursor,
         "debuggerStatus": report.get_str("debuggerStatus").ok(),
+        "summary": report.get_document("summary").ok(),
     }))
 }
 
