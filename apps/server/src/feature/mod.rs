@@ -7,5 +7,6 @@ pub(crate) mod mcp;
 pub(crate) mod recording_links;
 pub mod reports;
 pub(crate) mod reproductions;
+pub mod sso;
 pub(crate) mod tokens;
 pub(crate) mod workspaces;

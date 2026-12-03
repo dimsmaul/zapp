@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 use zapp_backend::adapter::{http, mongo, s3::Storage};
-use zapp_backend::feature::debugger;
+use zapp_backend::feature::{debugger, sso::SsoConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -26,6 +26,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let addr: SocketAddr = std::env::var("ZAPP_BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
         .parse()?;
-    http::serve(addr, database, Storage::from_env()?).await?;
+    // A half-set SSO configuration stops the server here rather than letting it fall back to passwords.
+    let sso = SsoConfig::from_env()?;
+    http::serve(addr, database, Storage::from_env()?, sso).await?;
     Ok(())
 }

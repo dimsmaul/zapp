@@ -4,13 +4,15 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{model::{Credentials, Session}, repository, service};
-use crate::adapter::http::{ApiError, AppState};
+use crate::{adapter::http::{ApiError, AppState}, feature::sso::PASSWORD_SIGN_IN_DISABLED};
 
 pub(super) async fn register(State(state): State<AppState>, Json(input): Json<Credentials>) -> Result<impl IntoResponse, ApiError> {
+    if state.sso.is_some() { return Err(PASSWORD_SIGN_IN_DISABLED); }
     Ok((StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(service::identify(&state.db, input, true).await?)))
 }
 
 pub(super) async fn login(State(state): State<AppState>, Json(input): Json<Credentials>) -> Result<impl IntoResponse, ApiError> {
+    if state.sso.is_some() { return Err(PASSWORD_SIGN_IN_DISABLED); }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(service::identify(&state.db, input, false).await?)))
 }
 
@@ -18,9 +20,13 @@ pub(super) async fn extension_session(State(state): State<AppState>, session: Se
     Ok((StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(service::derive_session(&state.db, &session).await?)))
 }
 
-/// Public. Lets the extension find the website that serves the sign-in page for this server.
+/// Public. Lets the extension find the website that serves the sign-in page for this server, and the web app
+/// know whether to show the password form or the SSO button.
 pub(super) async fn config(State(state): State<AppState>) -> impl IntoResponse {
-    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "webOrigin": state.web_origin })))
+    let sso = state.sso.as_ref().map(|sso| json!({ "name": sso.config.name }));
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({
+        "webOrigin": state.web_origin, "auth": { "password": sso.is_none(), "sso": sso },
+    })))
 }
 
 pub(super) async fn logout(State(state): State<AppState>, session: Session) -> Result<StatusCode, ApiError> {

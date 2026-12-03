@@ -15,7 +15,7 @@ pub(crate) use error::ApiError;
 
 use crate::{
     adapter::{mongo, s3::Storage},
-    feature::{auth, capture, comments, debugger, folders, mcp, recording_links, reports, reproductions, tokens, workspaces},
+    feature::{auth, capture, comments, debugger, folders, mcp, recording_links, reports, reproductions, sso::{self, SsoConfig}, tokens, workspaces},
 };
 
 #[derive(Clone)]
@@ -23,13 +23,19 @@ pub(crate) struct AppState {
     pub db: Database,
     pub storage: Option<Storage>,
     pub web_origin: String,
+    /// Set when the server signs in through an OIDC provider instead of passwords.
+    pub sso: Option<std::sync::Arc<sso::Sso>>,
 }
 
 pub fn router(db: Database) -> Router {
     router_with_storage(db, None)
 }
 
-pub async fn serve(addr: SocketAddr, db: Database, storage: Option<Storage>) -> io::Result<()> {
+pub fn router_with_storage(db: Database, storage: Option<Storage>) -> Router {
+    router_with(db, storage, None)
+}
+
+pub async fn serve(addr: SocketAddr, db: Database, storage: Option<Storage>, sso: Option<SsoConfig>) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     println!(
         "Zapp backend {} listening on http://{}",
@@ -37,7 +43,7 @@ pub async fn serve(addr: SocketAddr, db: Database, storage: Option<Storage>) -> 
         listener.local_addr()?
     );
     // On SIGTERM (a redeploy) stop accepting connections and let requests in flight, uploads included, finish.
-    axum::serve(listener, router_with_storage(db, storage)).with_graceful_shutdown(shutdown_signal()).await
+    axum::serve(listener, router_with(db, storage, sso)).with_graceful_shutdown(shutdown_signal()).await
 }
 
 /// Resolves on Ctrl-C or SIGTERM, which is what Docker sends on stop.
@@ -55,7 +61,7 @@ pub async fn shutdown_signal() {
     tokio::select! { () = interrupt => {}, () = terminate => {} }
 }
 
-pub fn router_with_storage(db: Database, storage: Option<Storage>) -> Router {
+pub fn router_with(db: Database, storage: Option<Storage>, sso: Option<SsoConfig>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "OK" }))
         .route("/readyz", get(ready))
@@ -91,6 +97,7 @@ pub fn router_with_storage(db: Database, storage: Option<Storage>) -> Router {
                 .unwrap_or_else(|_| "http://localhost:5173".to_owned())
                 .trim_end_matches('/')
                 .to_owned(),
+            sso: sso.map(|config| std::sync::Arc::new(sso::Sso { config })),
         })
         .layer(axum::middleware::map_response(envelope_rejections))
 }
