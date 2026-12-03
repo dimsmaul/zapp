@@ -222,6 +222,16 @@ pub async fn migrate(db: &Database) -> Result<()> {
 
     // The worker's abandoned-draft sweep uses the existing draft_cleanup index on {status, expiresAt}.
     backfill_step_counts(db).await?;
+    // Personal access tokens were created implicitly by the first insert; give them a validator and an index.
+    create_collection(db, "api_tokens", &[("userId", "string")]).await?;
+    db.collection::<Document>("api_tokens")
+        .create_index(index("tokens_by_user", doc! { "userId": 1, "createdAt": -1 }, false)).await?;
+    // Lookups that scanned their collection: a report's reproductions (also inside the report-delete transaction)
+    // and a folder's reports.
+    db.collection::<Document>("reproductions")
+        .create_index(index("reproductions_by_report", doc! { "reportId": 1 }, false)).await?;
+    db.collection::<Document>("reports")
+        .create_index(index("reports_by_folder", doc! { "workspaceId": 1, "folderId": 1 }, false)).await?;
     record_migration(db, SCHEMA_VERSION).await
 }
 
