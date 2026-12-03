@@ -7,6 +7,7 @@ use axum::{Router, routing::{get, patch, post}};
 use crate::adapter::http::AppState;
 
 pub(crate) use model::{Session, bearer_token, normalize_email};
+pub(crate) use service::start_session;
 
 pub(crate) fn router() -> Router<AppState> {
     Router::new()

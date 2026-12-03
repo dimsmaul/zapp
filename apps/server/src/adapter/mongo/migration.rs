@@ -7,7 +7,7 @@ use mongodb::{
 use futures_util::TryStreamExt;
 use std::time::Duration;
 
-pub const SCHEMA_VERSION: &str = "006_review_fixes";
+pub const SCHEMA_VERSION: &str = "007_sso";
 
 pub(crate) async fn is_ready(db: &Database) -> Result<bool> {
     Ok(db
@@ -235,6 +235,23 @@ pub async fn migrate(db: &Database) -> Result<()> {
         .create_index(index("sessions_by_workspace", doc! { "activeWorkspaceId": 1, "userId": 1 }, false)).await?;
     db.collection::<Document>("reports")
         .create_index(index("reports_by_folder", doc! { "workspaceId": 1, "folderId": 1 }, false)).await?;
+    record_migration(db, "006_review_fixes").await?;
+
+    // SSO: one account per provider identity, one company workspace per provider, and the short-lived sign-in
+    // state (10 minutes) and exchange codes (60 seconds), which expire on their own.
+    let only_with = |field: &str| doc! { field: { "$exists": true } };
+    db.collection::<Document>("users").create_index(IndexModel::builder()
+        .keys(doc! { "sso.issuer": 1, "sso.subject": 1 })
+        .options(IndexOptions::builder().name("users_by_sso".to_owned()).unique(true).partial_filter_expression(only_with("sso")).build())
+        .build()).await?;
+    db.collection::<Document>("workspaces").create_index(IndexModel::builder()
+        .keys(doc! { "ssoIssuer": 1 })
+        .options(IndexOptions::builder().name("workspace_by_sso".to_owned()).unique(true).partial_filter_expression(only_with("ssoIssuer")).build())
+        .build()).await?;
+    for name in ["sso_logins", "sso_codes"] {
+        create_collection(db, name, &[("expiresAt", "date")]).await?;
+        db.collection::<Document>(name).create_index(expiration_index()).await?;
+    }
     record_migration(db, SCHEMA_VERSION).await
 }
 

@@ -54,11 +54,16 @@ pub(super) async fn identify(db: &Database, input: Credentials, register: bool) 
         }
         user.and_then(|user| user.get_str("_id").ok().map(str::to_owned)).ok_or(INVALID_CREDENTIALS)?
     };
+    let workspace = default_workspace(db, &user_id).await?;
+    start_session(db, &user_id, workspace.as_deref()).await
+}
+
+/// A new 24-hour session for the user, in the given workspace. Returns what a sign-in responds with.
+pub(crate) async fn start_session(db: &Database, user_id: &str, workspace: Option<&str>) -> Result<Value, ApiError> {
     let token = new_secret("zs_").map_err(|_| ApiError::INTERNAL)?;
     let expires_at = DateTime::from_millis(DateTime::now().timestamp_millis() + 86_400_000);
-    let workspace = default_workspace(db, &user_id).await?;
-    repository::begin_session(db, &user_id, &token, expires_at, workspace.as_deref()).await?;
-    let user = repository::user_profile(db, &user_id).await?;
+    repository::begin_session(db, user_id, &token, expires_at, workspace).await?;
+    let user = repository::user_profile(db, user_id).await?;
     Ok(json!({ "token": token, "expiresAt": expires_at.try_to_rfc3339_string().map_err(|_| ApiError::INTERNAL)?,
         "user": profile(&user), "workspaceId": workspace }))
 }
