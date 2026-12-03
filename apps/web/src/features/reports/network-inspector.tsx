@@ -29,7 +29,11 @@ function bodyNote(body: Body | undefined) {
   if (!body || body.state === "unavailable") return "No body was captured for this request.";
   if (body.state === "empty") return "This request has no content.";
   if (body.state === "truncated") return "The body was too large to capture.";
-  if (body.state === "omitted") return body.reason === "binary" ? "Binary data is not captured." : "Only JSON bodies are captured.";
+  if (body.state === "omitted") {
+    if (body.reason === "binary") return "Binary data is not captured.";
+    if (body.reason === "busy") return "Skipped: many requests finished at the same moment.";
+    return "Only JSON bodies are captured.";
+  }
   return null;
 }
 

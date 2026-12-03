@@ -85,15 +85,13 @@ function Thumbnail({ report }: { report: ReportSummary }) {
   const duration = seconds === undefined ? undefined : `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
   const readDuration = (player: HTMLVideoElement) => { if (Number.isFinite(player.duration) && player.duration > 0) setVideoSeconds(player.duration); };
 
-  // Only load media for cards that are on (or near) the screen.
+  // Only keep media for cards that are on (or near) the screen: a <video> that scrolled away is unmounted, so a
+  // long list does not hold a decoder and its buffers for every card it ever showed.
   useEffect(() => {
     const node = box.current;
     if (!node || !report.previewUrl) return;
     const observer = new IntersectionObserver(([entry]) => {
-      if (entry?.isIntersecting) {
-        setVisible(true);
-        observer.disconnect();
-      }
+      if (entry) setVisible(entry.isIntersecting);
     }, { rootMargin: "200px" });
     observer.observe(node);
     return () => observer.disconnect();

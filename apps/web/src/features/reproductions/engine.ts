@@ -11,6 +11,7 @@ const REDACTED = "[REDACTED]";
 const SKIPPED_HEADERS = /^(host|content-length|connection|accept-encoding|transfer-encoding|:.*)$/i;
 // The HTTP plugin drops these unless its unsafe-headers feature is on, so say so instead of failing silently.
 const UNSENDABLE_HEADERS = /^(cookie|origin|referer)$/i;
+const MAX_KEPT_RESPONSE = 1024 * 1024;
 
 type Part = Record<string, unknown> | undefined;
 type Path = (string | number)[];
@@ -241,6 +242,7 @@ export async function run(steps: Step[], options: RunOptions, onResult: (id: str
   parseTarget(options.targetOrigin); // a bad target stops the run before any request goes out
   const { fetch } = await import("@tauri-apps/plugin-http");
   const responses = new Map<string, unknown>();
+  const sources = new Set(steps.flatMap((step) => step.bindings.map((binding) => binding.from)));
   const finished = new Map<string, Promise<void>>();
   for (const { step, after, delayMs } of plan(steps)) {
     finished.set(step.id, (async () => {
@@ -261,7 +263,11 @@ export async function run(steps: Step[], options: RunOptions, onResult: (id: str
           body: hasBody ? body : undefined,
         });
         const text = await reply.text();
-        try { responses.set(step.id, JSON.parse(text)); } catch { /* not JSON, nothing for later steps to read */ }
+        // Keep a parsed response only if a later step takes a value from it, and only up to 1 MB.
+        if (sources.has(step.id)) {
+          if (text.length > MAX_KEPT_RESPONSE) notes.push("The response was too large to take values from; later steps keep their recorded values.");
+          else try { responses.set(step.id, JSON.parse(text)); } catch { /* not JSON, nothing for later steps to read */ }
+        }
         onResult(step.id, { status: reply.status, ms: Math.round(performance.now() - started), body: text.slice(0, 200_000), notes });
       } catch (error) {
         if (signal.aborted) return;

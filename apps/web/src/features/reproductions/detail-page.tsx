@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, getRouteApi } from "@tanstack/react-router";
 import { Link2, Play, Plus, Save, Square, X } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { SectionSkeleton } from "@/components/skeletons";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { useSession } from "@/features/auth/session";
 import { errorMessage } from "@/lib/api";
 import { isDesktop } from "@/lib/desktop";
-import { type Header, type Reproduction, type Step, getReproduction, updateReproduction } from "./api";
+import { type Header, type Step, getReproduction, updateReproduction } from "./api";
 import { DesktopOnly } from "./desktop-only";
 import { type StepResult, previewUrl, run } from "./engine";
 
@@ -77,8 +77,10 @@ export function ReproduceDetailPage() {
   }, [saved.data]);
   useEffect(() => () => controller.current?.abort(), []);
 
-  const changes = (original: Reproduction | undefined) => original && JSON.stringify([original.steps, original.targetOrigin, original.headers]) !== JSON.stringify([steps, targetOrigin, headers]);
-  const dirty = Boolean(changes(saved.data));
+  // Two JSON.stringify calls over every step: only when the edited values change, not on each run result.
+  const dirty = useMemo(() => Boolean(saved.data)
+    && JSON.stringify([saved.data?.steps, saved.data?.targetOrigin, saved.data?.headers]) !== JSON.stringify([steps, targetOrigin, headers]),
+  [saved.data, steps, targetOrigin, headers]);
   const save = useMutation({
     mutationFn: () => updateReproduction(token, id, { steps, targetOrigin, headers: headers.filter((header) => header.name.trim()) }),
     onSuccess: (result) => queryClient.setQueryData(["reproduction", token, id], result),
