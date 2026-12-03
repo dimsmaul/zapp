@@ -11,7 +11,7 @@ use super::{
     service::{CaptureCredentials, CaptureService},
 };
 use crate::adapter::http::{ApiError, AppState};
-use crate::feature::{auth::Session, workspaces::active_workspace};
+use crate::feature::{auth::Session, tokens, workspaces::{active_workspace, membership}};
 
 pub(super) async fn issue_token(
     State(state): State<AppState>,
@@ -47,37 +47,55 @@ pub(super) async fn finalize(
     Ok(Json(finalized(&state, input.id)))
 }
 
+/// Who uploads, and into which workspace: a signed-in session uses its active workspace, and an agent's
+/// personal access token with the `capture` scope names a workspace it is a member of in `X-Zapp-Workspace`.
+async fn uploader(state: &AppState, headers: &HeaderMap, session: Result<Session, ApiError>) -> Result<(String, String), ApiError> {
+    let error = match session {
+        Ok(session) => return Ok((active_workspace(&state.db, &session).await?.to_owned(), session.user_id)),
+        Err(error) => error,
+    };
+    if error.0 != StatusCode::UNAUTHORIZED { return Err(error) }
+    let user = tokens::user_for_token(&state.db, headers, "capture").await?.ok_or(error)?;
+    let workspace = headers.get("x-zapp-workspace").and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .ok_or(ApiError::invalid("Name the workspace in X-Zapp-Workspace."))?;
+    membership(&state.db, &user, workspace).await?.ok_or(ApiError::NOT_FOUND)?;
+    Ok((workspace.to_owned(), user))
+}
+
 pub(super) async fn member_upload_session(
-    State(state): State<AppState>, session: Session, headers: HeaderMap, Json(input): Json<UploadInput>,
+    State(state): State<AppState>, session: Result<Session, ApiError>, headers: HeaderMap, Json(input): Json<UploadInput>,
 ) -> Result<Json<UploadResponse>, ApiError> {
-    let workspace = active_workspace(&state.db, &session).await?;
+    let (workspace, user) = uploader(&state, &headers, session).await?;
     let request_id = headers.get("idempotency-key").map(|value| value.to_str().ok()
         .filter(|value| !value.is_empty() && value.len() <= 128)
         .ok_or(ApiError::invalid("Invalid Idempotency-Key."))).transpose()?;
-    Ok(Json(service(&state).create_member_draft(workspace, &session.user_id, request_id, input).await?))
+    Ok(Json(service(&state).create_member_draft(&workspace, &user, request_id, input).await?))
 }
 
 pub(super) async fn member_upload(
-    State(state): State<AppState>, session: Session, Path((id, kind)): Path<(String, String)>, body: axum::body::Body,
+    State(state): State<AppState>, session: Result<Session, ApiError>, headers: HeaderMap,
+    Path((id, kind)): Path<(String, String)>, body: axum::body::Body,
 ) -> Result<StatusCode, ApiError> {
     let debugger = match kind.as_str() {
         "capture" => false,
         "debugger" => true,
         _ => return Err(ApiError::invalid("Upload kind must be capture or debugger.")),
     };
-    let workspace = active_workspace(&state.db, &session).await?;
+    let (workspace, user) = uploader(&state, &headers, session).await?;
     service(&state)
-        .upload_member_artifact(workspace, &session.user_id, &id, debugger, Box::pin(body.into_data_stream()))
+        .upload_member_artifact(&workspace, &user, &id, debugger, Box::pin(body.into_data_stream()))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub(super) async fn member_finalize(
-    State(state): State<AppState>, session: Session, Path(id): Path<String>, options: Option<Json<FinalizeOptions>>,
+    State(state): State<AppState>, session: Result<Session, ApiError>, headers: HeaderMap,
+    Path(id): Path<String>, options: Option<Json<FinalizeOptions>>,
 ) -> Result<Json<FinalizeResponse>, ApiError> {
-    let workspace = active_workspace(&state.db, &session).await?;
+    let (workspace, user) = uploader(&state, &headers, session).await?;
     let input = FinalizeInput { id, debugger_content_encoding: options.and_then(|Json(body)| body.debugger_content_encoding) };
-    service(&state).finalize_member_draft(workspace, &session.user_id, &input).await?;
+    service(&state).finalize_member_draft(&workspace, &user, &input).await?;
     Ok(Json(finalized(&state, input.id)))
 }
 

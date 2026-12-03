@@ -49,7 +49,7 @@ async fn authorize(state: &AppState, headers: &HeaderMap, session: Result<Sessio
     let user = match session {
         Ok(session) => session.user_id,
         Err(error) if error.0 == StatusCode::UNAUTHORIZED => {
-            match tokens::user_for_token(&state.db, headers).await {
+            match tokens::user_for_token(&state.db, headers, "mcp").await {
                 Ok(Some(user)) => user,
                 Ok(None) => return Err(unauthorized()),
                 Err(error) => return Err(error.into_response()),
