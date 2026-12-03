@@ -86,7 +86,7 @@ async function openRecorder() {
     })
     if (!contexts.length) {
       await chrome.offscreen.createDocument({
-        url: 'offscreen.html', reasons: ['USER_MEDIA'], justification: 'Record the tab selected for a Zapp bug report.',
+        url: 'offscreen.html', reasons: ['USER_MEDIA', 'DISPLAY_MEDIA'], justification: 'Record the tab, window or screen selected for a Zapp bug report.',
       })
     }
   })().finally(() => { offscreen = null })
@@ -179,21 +179,29 @@ function status(session) {
   }
 }
 
-// area "desktop": the popup already got a stream id from Chrome's share dialog (tab, window or screen).
+// area "desktop": the recorder opens Chrome's share dialog (tab, window or screen).
 // Console and network logs still come from the tab that was active when recording started.
-async function start({ area, streamId: sharedStreamId } = {}) {
+async function start({ area } = {}) {
   if (starting || recording) throw new Error('A tab recording is already in progress.')
   starting = true
   try {
     const desktop = area === 'desktop'
-    if (desktop && !sharedStreamId) throw new Error('Choose what to share first.')
     const tab = await activeTab()
     const { preferredTab } = await chrome.storage.session.get('preferredTab')
     if (!desktop && preferredTab && tab.id !== preferredTab) throw new Error('Open Zapp from the selected tab to start recording.')
-    const draft = await makeDraft('video', tab)
-    await hidePanel(tab.id) // keep the panel out of the recording
     await openRecorder()
-    const streamId = desktop ? sharedStreamId : await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id })
+    // The share dialog comes first: if it is cancelled, nothing has changed yet (the panel still shows the
+    // error, and a recording link's folder is still waiting for the next capture).
+    if (desktop) await recorder('acquire')
+    let draft
+    try {
+      draft = await makeDraft('video', tab)
+    } catch (error) {
+      if (desktop) await recorder('release').catch(() => {})
+      throw error
+    }
+    await hidePanel(tab.id) // keep the panel out of the recording
+    const streamId = desktop ? undefined : await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id })
     const startedAt = await recorder('start', { streamId, draft, source: desktop ? 'desktop' : 'tab' })
     const session = {
       draft, tabId: tab.id, startedAt, desktop, pausedAt: 0, pausedTotal: 0,
