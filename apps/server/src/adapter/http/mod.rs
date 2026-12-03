@@ -36,7 +36,23 @@ pub async fn serve(addr: SocketAddr, db: Database, storage: Option<Storage>) -> 
         std::env::var("ZAPP_VERSION").unwrap_or_else(|_| "dev".into()),
         listener.local_addr()?
     );
-    axum::serve(listener, router_with_storage(db, storage)).await
+    // On SIGTERM (a redeploy) stop accepting connections and let requests in flight, uploads included, finish.
+    axum::serve(listener, router_with_storage(db, storage)).with_graceful_shutdown(shutdown_signal()).await
+}
+
+/// Resolves on Ctrl-C or SIGTERM, which is what Docker sends on stop.
+pub async fn shutdown_signal() {
+    let interrupt = async { let _ = tokio::signal::ctrl_c().await; };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => { signal.recv().await; }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! { () = interrupt => {}, () = terminate => {} }
 }
 
 pub fn router_with_storage(db: Database, storage: Option<Storage>) -> Router {

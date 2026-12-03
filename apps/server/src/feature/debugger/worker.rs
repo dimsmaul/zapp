@@ -13,8 +13,16 @@ use super::normalize::{self, Batch, MAX_WIRE_BYTES};
 use crate::{adapter::s3::Storage, feature::capture::credential_hash};
 
 pub async fn run(db: Database, storage: Storage) -> Result<()> {
+    // On SIGTERM, finish the job in hand and stop, rather than being killed mid-write (its lease would expire
+    // and another worker retry it, but there is no need to wait for that).
+    let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = stopping.clone();
+    tokio::spawn(async move {
+        crate::adapter::http::shutdown_signal().await;
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
     let mut last_sweep: Option<Instant> = None;
-    loop {
+    while !stopping.load(std::sync::atomic::Ordering::SeqCst) {
         if last_sweep.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
             if let Err(error) = sweep_abandoned_drafts(&db).await {
                 eprintln!("Abandoned draft sweep failed: {error}");
@@ -33,6 +41,8 @@ pub async fn run(db: Database, storage: Storage) -> Result<()> {
             sleep(Duration::from_secs(1)).await;
         }
     }
+    println!("Worker stopped");
+    Ok(())
 }
 
 enum Outcome {
