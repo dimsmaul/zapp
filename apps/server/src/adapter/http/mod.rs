@@ -69,6 +69,7 @@ pub fn router_with(db: Database, storage: Option<Storage>, sso: Option<SsoConfig
         .merge(mcp::router())
         .merge(
             auth::router()
+                .merge(sso::router())
                 .merge(workspaces::router())
                 .merge(capture::member_router())
                 .merge(reports::router())
@@ -97,7 +98,7 @@ pub fn router_with(db: Database, storage: Option<Storage>, sso: Option<SsoConfig
                 .unwrap_or_else(|_| "http://localhost:5173".to_owned())
                 .trim_end_matches('/')
                 .to_owned(),
-            sso: sso.map(|config| std::sync::Arc::new(sso::Sso { config })),
+            sso: sso.map(|config| std::sync::Arc::new(sso::Sso::new(config))),
         })
         .layer(axum::middleware::map_response(envelope_rejections))
 }

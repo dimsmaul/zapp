@@ -28,6 +28,15 @@ pub(crate) enum TokenError {
     Invalid(&'static str),
 }
 
+impl std::fmt::Display for TokenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownKey(kid) => write!(f, "signed with unknown key {kid:?}"),
+            Self::Invalid(why) => write!(f, "invalid {why}"),
+        }
+    }
+}
+
 /// The RSA keys in a JWKS document. Other key types are skipped.
 pub(crate) fn parse_jwks(jwks: &Value) -> Vec<Jwk> {
     let decode = |value: &Value| value.as_str().and_then(|text| URL_SAFE_NO_PAD.decode(text).ok());
