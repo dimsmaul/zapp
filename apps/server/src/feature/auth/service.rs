@@ -25,7 +25,10 @@ pub(super) async fn identify(db: &Database, input: Credentials, register: bool) 
         return Err(ApiError::invalid("Use a password with at least 12 characters and at most 1024 bytes."));
     }
     repository::limit_attempt(db, &email).await?;
-    let permit = HASH_CAPACITY.try_acquire().map_err(|_| TOO_MANY_ATTEMPTS)?;
+    // Hashing is capped at four at a time to bound CPU. A burst of sign-ins waits its turn instead of being
+    // turned away; only a wait longer than ten seconds gives up.
+    let permit = tokio::time::timeout(std::time::Duration::from_secs(10), HASH_CAPACITY.acquire()).await
+        .map_err(|_| TOO_MANY_ATTEMPTS)?.map_err(|_| ApiError::INTERNAL)?;
     let password = input.password;
     let user_id = if register {
         let hash = tokio::task::spawn_blocking(move || {
@@ -69,11 +72,12 @@ pub(super) fn profile(user: &Document) -> Value {
 }
 
 /// Gives the signed-in user a second, independent session, so the browser extension can sign in through the
-/// website and later sign out (or be revoked) without touching the website's own session.
+/// website and later sign out (or be revoked) without touching the website's own session. It expires when the
+/// session it came from does, so deriving again cannot keep a stolen token alive forever.
 pub(super) async fn derive_session(db: &Database, session: &super::model::Session) -> Result<Value, ApiError> {
     let user = repository::user_profile(db, &session.user_id).await?;
     let token = new_secret("zs_").map_err(|_| ApiError::INTERNAL)?;
-    let expires_at = DateTime::from_millis(DateTime::now().timestamp_millis() + 86_400_000);
+    let expires_at = repository::session_expiry(db, &session.id).await?.ok_or(ApiError::UNAUTHORIZED)?;
     // Keep the workspace the website is on, otherwise start in the first one.
     let workspace = match session.workspace_id.clone() {
         Some(workspace) => Some(workspace),

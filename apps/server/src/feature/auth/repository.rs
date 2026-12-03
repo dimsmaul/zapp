@@ -35,6 +35,13 @@ pub(super) async fn find_session(db: &Database, token: &str) -> Result<Option<Se
     })))
 }
 
+/// When the session with this id (the token's hash) expires.
+pub(super) async fn session_expiry(db: &Database, id: &str) -> Result<Option<DateTime>, ApiError> {
+    let session = db.collection::<Document>("user_sessions").find_one(doc! { "_id": id })
+        .projection(doc! { "expiresAt": 1 }).await?;
+    Ok(session.and_then(|session| session.get_datetime("expiresAt").ok().copied()))
+}
+
 /// The user without the password hash.
 pub(super) async fn user_profile(db: &Database, user_id: &str) -> Result<Document, ApiError> {
     db.collection::<Document>("users").find_one(doc! { "_id": user_id })
