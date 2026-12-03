@@ -225,6 +225,66 @@ async fn sso_round_trip() {
     database.drop().await.unwrap();
 }
 
+/// A stand-in for Kratos' `/sessions/whoami`: the cookie value picks the answer.
+async fn fake_kratos() -> String {
+    use axum::{Json, Router, http::{HeaderMap, StatusCode}, routing::get};
+    async fn whoami(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+        let cookie = headers.get("cookie").and_then(|value| value.to_str().ok()).unwrap_or_default();
+        let (id, email, verified) = match cookie {
+            "ory_kratos_session=ana" => ("kratos-ana", "ana@acme.test", true),
+            "ory_kratos_session=unverified" => ("kratos-pw", "pw@acme.test", false),
+            _ => return Err(StatusCode::UNAUTHORIZED),
+        };
+        Ok(Json(json!({ "active": true, "identity": {
+            "id": id, "traits": { "email": email, "name": "Ana" },
+            "verifiable_addresses": [{ "value": email, "verified": verified }],
+            "metadata_public": { "roles": ["zapp-admin"] },
+        } })))
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, Router::new().route("/sessions/whoami", get(whoami))).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated MongoDB database in ZAPP_TEST_MONGODB_URI"]
+async fn kratos_session_becomes_a_zapp_session() {
+    let database = test_database().await;
+    database.collection("users").insert_one(doc! { "_id": "pw", "email": "pw@acme.test", "passwordHash": "x" }).await.unwrap();
+    let kratos = fake_kratos().await;
+    let config = zapp_backend::feature::sso::KratosConfig { public_url: kratos.clone(), workspace: "Zapp".into(), admin_role: "zapp-admin".into() };
+    let router = app::router_with(database.clone(), None, Some(config.into()));
+    let web = std::env::var("ZAPP_WEB_ORIGIN").unwrap_or_else(|_| "http://localhost:5173".into());
+    let exchange = |origin: Option<&str>, cookie: Option<&str>| {
+        let mut request = post("/api/v1/auth/kratos/exchange", json!({}));
+        if let Some(origin) = origin { request.headers_mut().insert("origin", origin.parse().unwrap()); }
+        if let Some(cookie) = cookie { request.headers_mut().insert("cookie", format!("other=1; ory_kratos_session={cookie}").parse().unwrap()); }
+        send(&router, request)
+    };
+
+    let (_, config) = send(&router, Request::get("/api/v1/config").body(Body::empty()).unwrap()).await;
+    assert_eq!(config["auth"]["kratos"]["url"], kratos);
+    // The Kratos cookie goes to every subdomain, so only Zapp's own web app may trade it.
+    assert_eq!(exchange(None, Some("ana")).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(exchange(Some("https://evil.dimsmaul.my.id"), Some("ana")).await.0, StatusCode::FORBIDDEN);
+    let (status, body) = exchange(Some(&web), None).await;
+    assert_eq!((status, body["code"].clone()), (StatusCode::UNAUTHORIZED, json!("NO_KRATOS_SESSION")));
+    assert_eq!(exchange(Some(&web), Some("expired")).await.0, StatusCode::UNAUTHORIZED);
+
+    let (status, session) = exchange(Some(&web), Some("ana")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(session["token"].as_str().unwrap().starts_with("zs_"));
+    assert_eq!(session["user"]["email"], "ana@acme.test");
+    let company = database.collection::<mongodb::bson::Document>("workspaces").find_one(doc! { "ssoIssuer": &kratos }).await.unwrap().unwrap();
+    assert_eq!(session["workspaceId"], company.get_str("_id").unwrap());
+
+    // An address Kratos has not verified never claims an existing account.
+    let (status, body) = exchange(Some(&web), Some("unverified")).await;
+    assert_eq!((status, body["code"].clone()), (StatusCode::FORBIDDEN, json!("EMAIL_UNVERIFIED")));
+    database.drop().await.unwrap();
+}
+
 #[tokio::test]
 async fn sso_routes_are_absent_without_sso() {
     let router = app::router(lazy_database().await);

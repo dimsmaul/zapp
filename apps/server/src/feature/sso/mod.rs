@@ -1,6 +1,7 @@
 mod account;
 mod config;
 mod controller;
+mod kratos;
 mod provider;
 mod token;
 
@@ -55,4 +56,5 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/v1/auth/sso/start", get(controller::start))
         .route("/api/v1/auth/sso/callback", get(controller::callback))
         .route("/api/v1/auth/sso/exchange", post(controller::exchange))
+        .route("/api/v1/auth/kratos/exchange", post(kratos::exchange))
 }
