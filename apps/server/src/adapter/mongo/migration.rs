@@ -4,9 +4,10 @@ use mongodb::{
     error::{ErrorKind, Result},
     options::IndexOptions,
 };
+use futures_util::TryStreamExt;
 use std::time::Duration;
 
-pub const SCHEMA_VERSION: &str = "005_reproductions";
+pub const SCHEMA_VERSION: &str = "006_review_fixes";
 
 pub(crate) async fn is_ready(db: &Database) -> Result<bool> {
     Ok(db
@@ -217,7 +218,25 @@ pub async fn migrate(db: &Database) -> Result<()> {
     db.collection::<Document>("reproductions")
         .create_index(index("reproductions_by_workspace", doc! { "workspaceId": 1, "createdAt": -1 }, false))
         .await?;
+    record_migration(db, "005_reproductions").await?;
+
+    backfill_step_counts(db).await?;
     record_migration(db, SCHEMA_VERSION).await
+}
+
+/// The reproduction list no longer loads each reproduction's steps, so it reads a stored count. Adds it to
+/// reproductions saved before the count existed.
+async fn backfill_step_counts(db: &Database) -> Result<()> {
+    let reproductions = db.collection::<Document>("reproductions");
+    let mut missing = reproductions.find(doc! { "stepCount": { "$exists": false } })
+        .projection(doc! { "stepsJson": 1 }).await?;
+    while let Some(reproduction) = missing.try_next().await? {
+        let steps = reproduction.get_str("stepsJson").ok()
+            .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(text).ok())
+            .map_or(0, |steps| steps.len() as i32);
+        reproductions.update_one(doc! { "_id": reproduction.get("_id") }, doc! { "$set": { "stepCount": steps } }).await?;
+    }
+    Ok(())
 }
 
 async fn record_migration(db: &Database, version: &str) -> Result<()> {

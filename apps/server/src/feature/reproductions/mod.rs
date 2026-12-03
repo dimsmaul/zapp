@@ -1,7 +1,7 @@
 //! Reproductions: the API calls one user action made, saved so the desktop app can replay them.
 //! The server stores the steps as an opaque JSON string and never runs them; the desktop app does.
 
-use axum::{Json, Router, extract::{Path, State}, http::StatusCode, routing::get};
+use axum::{Json, Router, extract::{Path, Query, State}, http::StatusCode, routing::get};
 use futures_util::TryStreamExt;
 use mongodb::{Database, bson::{DateTime, Document, doc, oid::ObjectId}};
 use serde::Deserialize;
@@ -79,12 +79,36 @@ fn date(reproduction: &Document, field: &str) -> Option<String> {
 }
 
 fn summary(reproduction: &Document) -> Value {
+    // Stored since the list stopped loading the steps. Older reproductions count their steps on read.
+    let steps = reproduction.get_i32("stepCount").map(i64::from)
+        .unwrap_or_else(|_| decode(reproduction, "stepsJson").as_array().map_or(0, |steps| steps.len() as i64));
     json!({
         "id": reproduction.get_str("_id").ok(), "name": reproduction.get_str("name").ok(),
         "reportId": reproduction.get_str("reportId").ok(), "action": reproduction.get_str("action").ok(),
-        "stepCount": decode(reproduction, "stepsJson").as_array().map_or(0, Vec::len),
-        "createdAt": date(reproduction, "createdAt"),
+        "stepCount": steps, "createdAt": date(reproduction, "createdAt"),
     })
+}
+
+/// The reports among `ids` this user may open: not deleted, and for `restricted` ones only the reporter, the
+/// people it was shared with, and workspace owners and admins. A reproduction is only as visible as its report,
+/// because its steps and header overrides come from that report.
+async fn visible_reports(db: &Database, session: &Session, workspace: &str, ids: Vec<&str>) -> Result<Vec<String>, ApiError> {
+    let admin = matches!(membership(db, &session.user_id, workspace).await?.as_deref(), Some("owner" | "admin"));
+    let mut filter = doc! { "_id": { "$in": ids }, "workspaceId": workspace, "deletedAt": null };
+    if !admin {
+        filter.insert("$or", vec![
+            doc! { "visibility": { "$ne": "restricted" } },
+            doc! { "reporterId": &session.user_id },
+            doc! { "sharedWith": &session.user_id },
+        ]);
+    }
+    let reports: Vec<Document> = db.collection::<Document>("reports").find(filter)
+        .projection(doc! { "_id": 1 }).await?.try_collect().await?;
+    Ok(reports.iter().filter_map(|report| report.get_str("_id").ok().map(str::to_owned)).collect())
+}
+
+fn step_count(steps: &[Value]) -> i32 {
+    steps.len() as i32 // at most MAX_STEPS
 }
 
 fn detail(reproduction: &Document) -> Value {
@@ -95,11 +119,39 @@ fn detail(reproduction: &Document) -> Value {
     value
 }
 
-async fn list(State(state): State<AppState>, session: Session) -> Result<Json<Value>, ApiError> {
+#[derive(Deserialize)]
+struct Page { limit: Option<u32>, cursor: Option<String> }
+
+/// Newest first, a page at a time. Leaves out the steps and header overrides, and reproductions of reports the
+/// caller may not open, so a page can hold fewer than `limit` items.
+async fn list(State(state): State<AppState>, session: Session, Query(page): Query<Page>) -> Result<Json<Value>, ApiError> {
     let workspace = active_workspace(&state.db, &session).await?;
-    let items: Vec<Document> = state.db.collection::<Document>("reproductions").find(doc! { "workspaceId": workspace })
-        .sort(doc! { "createdAt": -1, "_id": 1 }).await?.try_collect().await?;
-    Ok(Json(json!({ "items": items.iter().map(summary).collect::<Vec<_>>() })))
+    let limit = i64::from(page.limit.unwrap_or(50).clamp(1, 100));
+    let mut filter = doc! { "workspaceId": workspace };
+    if let Some(cursor) = page.cursor.as_deref() {
+        let invalid = || ApiError::invalid("Invalid reproduction cursor.");
+        let (time, last) = cursor.split_once(':').ok_or_else(invalid)?;
+        let time = DateTime::from_millis(time.parse().map_err(|_| invalid())?);
+        if last.is_empty() || last.len() > 64 { return Err(invalid()); }
+        filter.insert("$or", vec![
+            doc! { "createdAt": { "$lt": time } },
+            doc! { "createdAt": time, "_id": { "$gt": last } },
+        ]);
+    }
+    let mut items: Vec<Document> = state.db.collection::<Document>("reproductions").find(filter)
+        .projection(doc! { "stepsJson": 0, "headersJson": 0 })
+        .sort(doc! { "createdAt": -1, "_id": 1 }).limit(limit + 1).await?.try_collect().await?;
+    let more = items.len() > limit as usize;
+    items.truncate(limit as usize);
+    let next = items.last().filter(|_| more).and_then(|item| {
+        Some(format!("{}:{}", item.get_datetime("createdAt").ok()?.timestamp_millis(), item.get_str("_id").ok()?))
+    });
+    let ids = items.iter().filter_map(|item| item.get_str("reportId").ok()).collect();
+    let visible = visible_reports(&state.db, &session, workspace, ids).await?;
+    let items: Vec<Value> = items.iter()
+        .filter(|item| item.get_str("reportId").is_ok_and(|id| visible.iter().any(|visible| visible == id)))
+        .map(summary).collect();
+    Ok(Json(json!({ "items": items, "nextCursor": next })))
 }
 
 async fn create(State(state): State<AppState>, session: Session, Json(input): Json<CreateInput>) -> Result<(StatusCode, Json<Value>), ApiError> {
@@ -107,15 +159,14 @@ async fn create(State(state): State<AppState>, session: Session, Json(input): Js
     if input.steps.is_empty() {
         return Err(ApiError::invalid("There are no API calls to reproduce."));
     }
-    let report = state.db.collection::<Document>("reports")
-        .find_one(doc! { "_id": &input.report_id, "workspaceId": workspace, "deletedAt": null }).await?;
-    if report.is_none() {
+    if visible_reports(&state.db, &session, workspace, vec![&input.report_id]).await?.is_empty() {
         return Err(ApiError::invalid("That report does not exist in this workspace."));
     }
     let reproduction = doc! {
         "_id": ObjectId::new().to_hex(), "workspaceId": workspace, "name": clean_name(&input.name)?,
         "reportId": &input.report_id, "action": input.action.unwrap_or_default().chars().take(200).collect::<String>(),
         "stepsJson": encode(&input.steps, MAX_STEPS, "Too many API calls to reproduce.")?,
+        "stepCount": step_count(&input.steps),
         "headersJson": encode(&input.headers.unwrap_or_default(), 30, "Too many header overrides.")?,
         "targetOrigin": clean_origin(input.target_origin)?,
         "createdBy": &session.user_id, "createdAt": DateTime::now(),
@@ -124,19 +175,26 @@ async fn create(State(state): State<AppState>, session: Session, Json(input): Js
     Ok((StatusCode::CREATED, Json(detail(&reproduction))))
 }
 
-async fn find(db: &Database, workspace: &str, id: &str) -> Result<Document, ApiError> {
-    db.collection::<Document>("reproductions").find_one(doc! { "_id": id, "workspaceId": workspace }).await?.ok_or(ApiError::NOT_FOUND)
+/// The reproduction, if it is in the caller's workspace and the caller may open its report.
+async fn find(db: &Database, session: &Session, workspace: &str, id: &str) -> Result<Document, ApiError> {
+    let reproduction = db.collection::<Document>("reproductions").find_one(doc! { "_id": id, "workspaceId": workspace })
+        .await?.ok_or(ApiError::NOT_FOUND)?;
+    let report = reproduction.get_str("reportId").map_err(|_| ApiError::NOT_FOUND)?;
+    if visible_reports(db, session, workspace, vec![report]).await?.is_empty() {
+        return Err(ApiError::NOT_FOUND);
+    }
+    Ok(reproduction)
 }
 
 async fn read(State(state): State<AppState>, session: Session, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     let workspace = active_workspace(&state.db, &session).await?;
-    Ok(Json(detail(&find(&state.db, workspace, &id).await?)))
+    Ok(Json(detail(&find(&state.db, &session, workspace, &id).await?)))
 }
 
 /// The creator, and workspace owners and admins, may change or delete a reproduction.
 async fn manageable(db: &Database, session: &Session, id: &str) -> Result<Document, ApiError> {
     let workspace = active_workspace(db, session).await?;
-    let reproduction = find(db, workspace, id).await?;
+    let reproduction = find(db, session, workspace, id).await?;
     let admin = matches!(membership(db, &session.user_id, workspace).await?.as_deref(), Some("owner" | "admin"));
     if !admin && reproduction.get_str("createdBy") != Ok(session.user_id.as_str()) {
         return Err(ApiError::FORBIDDEN);
@@ -151,6 +209,7 @@ async fn update(State(state): State<AppState>, session: Session, Path(id): Path<
     if let Some(steps) = &input.steps {
         if steps.is_empty() { return Err(ApiError::invalid("There are no API calls to reproduce.")); }
         changes.insert("stepsJson", encode(steps, MAX_STEPS, "Too many API calls to reproduce.")?);
+        changes.insert("stepCount", step_count(steps));
     }
     if input.target_origin.is_some() { changes.insert("targetOrigin", clean_origin(input.target_origin)?); }
     if let Some(headers) = &input.headers { changes.insert("headersJson", encode(headers, 30, "Too many header overrides.")?); }
@@ -158,7 +217,7 @@ async fn update(State(state): State<AppState>, session: Session, Path(id): Path<
         state.db.collection::<Document>("reproductions").update_one(doc! { "_id": &id }, doc! { "$set": changes }).await?;
     }
     let workspace = active_workspace(&state.db, &session).await?;
-    Ok(Json(detail(&find(&state.db, workspace, &id).await?)))
+    Ok(Json(detail(&find(&state.db, &session, workspace, &id).await?)))
 }
 
 async fn remove(State(state): State<AppState>, session: Session, Path(id): Path<String>) -> Result<StatusCode, ApiError> {

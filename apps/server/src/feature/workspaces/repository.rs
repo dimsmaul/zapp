@@ -87,13 +87,16 @@ pub(super) async fn remove_member(db: &Database, workspace: &str, user: &str) ->
     Ok(())
 }
 
-/// Removes the workspace with its members, invitations, and capture keys. Callers make sure it
-/// has no reports first, because deleting a report also queues cleanup of its stored files.
+/// Removes the workspace with everything that belongs to it. Callers make sure it has no reports
+/// first, because deleting a report also queues cleanup of its stored files.
 pub(super) async fn delete_workspace(db: &Database, workspace: &str) -> Result<(), ApiError> {
     let mut tx = db.client().start_session().await?;
     tx.start_transaction().and_run((db.clone(), workspace.to_owned()), |tx, (db, workspace)| {
         async move {
-            for collection in ["workspace_members", "workspace_invitations", "capture_keys", "capture_tokens"] {
+            for collection in [
+                "workspace_members", "workspace_invitations", "capture_keys", "capture_tokens",
+                "folders", "recording_links", "reproductions",
+            ] {
                 db.collection::<Document>(collection)
                     .delete_many(doc! { "workspaceId": workspace.as_str() }).session(&mut *tx).await?;
             }

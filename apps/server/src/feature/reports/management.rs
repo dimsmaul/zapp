@@ -204,7 +204,8 @@ pub(super) async fn remove(State(state): State<AppState>, session: Session, Path
                 doc! { "$setOnInsert": { "objectKey": key, "attempts": 0, "nextAttemptAt": after } },
             ).upsert(true).session(&mut *tx).await?;
         }
-        for name in ["share_links", "report_events", "report_event_details", "ingestion_jobs", "report_comments"] {
+        // Reproductions hold the report's API calls and header overrides, so they go with it.
+        for name in ["share_links", "report_events", "report_event_details", "ingestion_jobs", "report_comments", "reproductions"] {
             db.collection::<Document>(name).delete_many(doc! { "reportId": id.as_str() }).session(&mut *tx).await?;
         }
         Ok(true)
