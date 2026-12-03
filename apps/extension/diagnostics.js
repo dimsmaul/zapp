@@ -1,4 +1,8 @@
-const PRIVATE = /authorization|cookie|password|passwd|token|secret|api[-_ ]?key|credential|session[-_ ]?id/i
+// Keep in step with `sensitive` in the server's debugger/normalize.rs, which scrubs again.
+const PRIVATE = /authorization|cookie|password|passwd|passcode|token|secret|api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|credential|session[-_ ]?id|signature|^(sid|otp|pin|jwt|sig|auth|session)$/i
+// Query parameters also hide `code` (OAuth authorization codes); JSON keeps it, where it is usually an error code.
+const PRIVATE_PARAM = new RegExp(`${PRIVATE.source}|^code$`, 'i')
+const JWT = /\beyJ[\w-]{2,}\.[\w-]{2,}\.[\w-]{2,}/g
 const MAX_EVENTS = 6000
 const MAX_EVENT_BYTES = 7 * 1024 * 1024
 const encoder = new TextEncoder()
@@ -10,7 +14,7 @@ function cleanUrl(value) {
     url.username = ''
     url.password = ''
     url.hash = ''
-    const query = Array.from(url.searchParams, ([name, value]) => [name, PRIVATE.test(name) ? '[REDACTED]' : value])
+    const query = Array.from(url.searchParams, ([name, value]) => [name, PRIVATE_PARAM.test(name) ? '[REDACTED]' : value])
     url.search = new URLSearchParams(query).toString()
     return url.href.slice(0, 4096)
   } catch {
@@ -20,9 +24,10 @@ function cleanUrl(value) {
 
 function cleanText(value) {
   return String(value ?? '').slice(0, 1024)
+    .replace(JWT, '[REDACTED]')
     .replace(/\b(?:Bearer|Basic)\s+[^\s,;"']+/gi, '[REDACTED]')
     .replace(/https?:\/\/[^\s"']+/gi, (url) => cleanUrl(url) ?? '[URL omitted]')
-    .replace(/\b(authorization|cookie|password|passwd|token|secret|api[-_ ]?key)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '$1=[REDACTED]')
+    .replace(/\b(authorization|cookie|password|passwd|passcode|token|secret|api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|credential|signature|session[-_ ]?id|sid|otp|pin|jwt|code)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1=[REDACTED]')
 }
 
 function cleanJson(value, depth = 0) {
@@ -56,8 +61,10 @@ function body(text, base64 = false) {
   return { state: 'omitted', reason: 'opaque_payload' }
 }
 
-export function addEvent(session, category, kind, data, details, offsetMs = session.elapsed()) {
-  if (session.pausedAt || session.stopping) return
+// `started` marks a request that began while recording: it is kept even if it finishes (for example, its body is
+// still being read) after the recording was paused or stopped.
+export function addEvent(session, category, kind, data, details, offsetMs = session.elapsed(), started = false) {
+  if (!started && (session.pausedAt || session.stopping)) return
   const event = { category, kind, offsetMs: Math.max(0, offsetMs), data, details }
   const size = encoder.encode(JSON.stringify(event)).length
   if (session.events.length >= MAX_EVENTS || session.eventBytes + size > MAX_EVENT_BYTES) {
@@ -132,7 +139,7 @@ export async function debuggerEvent(session, method, params) {
     if (previous && params.redirectResponse) {
       previous.data.status = params.redirectResponse.status
       previous.details.response = { status: params.redirectResponse.status, headers: cleanHeaders(params.redirectResponse.headers) }
-      addEvent(session, 'network', 'http.request', previous.data, previous.details, previous.offset)
+      addEvent(session, 'network', 'http.request', previous.data, previous.details, previous.offset, true)
     }
     session.requests.delete(id)
     if (!url || session.pausedAt || session.requests.size >= 256) return
@@ -194,12 +201,12 @@ export async function debuggerEvent(session, method, params) {
       }
     }
   }
-  addEvent(session, 'network', 'http.request', request.data, request.details, request.offset)
+  addEvent(session, 'network', 'http.request', request.data, request.details, request.offset, true)
 }
 
 export function flushRequests(session) {
   for (const { data, details, offset } of session.requests.values()) {
-    addEvent(session, 'network', 'http.request', data, { ...details, state: 'incomplete' }, offset)
+    addEvent(session, 'network', 'http.request', data, { ...details, state: 'incomplete' }, offset, true)
   }
   session.requests.clear()
 }
