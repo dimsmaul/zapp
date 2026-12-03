@@ -25,6 +25,22 @@ The first backend milestone lets a reporter capture a bug, upload the recording 
 
 Apply the same report access rules to debugger data and media. The UI needs to distinguish processing, failure, and captures that have no debugger data.
 
+## SSO sign-in (OIDC)
+
+These routes exist only when `ZAPP_OIDC_ISSUER` is set; otherwise they answer 404. See [sso.md](sso.md) for setup.
+
+| Method and path | Purpose | Status |
+| --- | --- | --- |
+| `GET /api/v1/auth/sso/start?return=<path>` | Redirect (302) to the provider with PKCE (S256), `state` and `nonce`. The state is kept for 10 minutes. `return` must be a path on the web app; anything else becomes `/`. | Implemented |
+| `GET /api/v1/auth/sso/callback` | The provider's redirect URI. Uses the state once, exchanges the code, verifies the RS256 ID token, and finds, links or creates the user in the company workspace. Redirects to `{web}/login/sso?code=zc_…&return=…`. On failure it redirects to `{web}/login?error=` with `sso_cancelled`, `sso_expired`, `sso_account_linked`, `sso_email_unverified` or `sso_failed`. | Implemented |
+| `POST /api/v1/auth/sso/exchange` | `{"code":"zc_…"}` → the same body as `POST /auth/login`. The code works once, within 60 seconds; otherwise the endpoint returns 400 `INVALID_CODE`. | Implemented |
+
+With SSO on, the following routes are disabled:
+- `POST /auth/login` and `/auth/register` answer 403 `PASSWORD_SIGN_IN_DISABLED`.
+- Inviting and accepting invitations answer 403 `INVITES_DISABLED`.
+
+`GET /api/v1/config` returns `auth: {"password": false, "sso": {"name": …}}` when SSO is on, and `{"password": true, "sso": null}` when it is off.
+
 ## Account and workspace API
 
 These routes cover workspace setup, signed-in capture, report management, and sharing.

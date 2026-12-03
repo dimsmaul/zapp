@@ -1,6 +1,6 @@
 # Desain: login SSO (OIDC, misalnya Keycloak)
 
-Catatan untuk tim Zapp. Status: **desain, menunggu persetujuan**. Tanggal: 3 Desember 2026.
+Catatan untuk tim Zapp. Status: **sudah diimplementasikan** (backend dan web; rencana: [../plans/2026-12-03-sso-oidc.md](../plans/2026-12-03-sso-oidc.md), panduan admin: [../../sso.md](../../sso.md)). Tanggal: 3 Desember 2026.
 
 ## Kenapa
 
