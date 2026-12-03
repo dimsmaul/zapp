@@ -1,6 +1,6 @@
 use mongodb::{Database, bson::{DateTime, Document, doc, oid::ObjectId}, options::ReturnDocument};
 
-use super::{SsoConfig, token::Identity};
+use super::{config::Company, token::Identity};
 use crate::{adapter::{http::ApiError, mongo::duplicate_key}, feature::auth::normalize_email};
 
 #[derive(Debug)]
@@ -19,14 +19,14 @@ impl From<mongodb::error::Error> for AccountError {
 /// Finds the provider's user in Zapp (by identity, then by email), or creates them; keeps their email in step with
 /// the provider; and makes sure they belong to the company workspace with the role the provider gives them.
 /// Returns the user's id and the company workspace's id.
-pub(crate) async fn sign_in(db: &Database, config: &SsoConfig, identity: &Identity) -> Result<(String, String), AccountError> {
+pub(crate) async fn sign_in(db: &Database, company: &Company<'_>, identity: &Identity) -> Result<(String, String), AccountError> {
     let users = db.collection::<Document>("users");
     let email = normalize_email(&identity.email).ok_or(AccountError::Db(ApiError::invalid("The provider sent an invalid email address.")))?;
     let verified = identity.email_verified != Some(false);
-    let sso = doc! { "issuer": &config.issuer, "subject": &identity.subject };
+    let sso = doc! { "issuer": company.issuer, "subject": &identity.subject };
     let id_of = |user: Document| user.get_str("_id").map(str::to_owned).map_err(|_| AccountError::Db(ApiError::INTERNAL));
 
-    let user_id = if let Some(user) = users.find_one(doc! { "sso.issuer": &config.issuer, "sso.subject": &identity.subject }).await? {
+    let user_id = if let Some(user) = users.find_one(doc! { "sso.issuer": company.issuer, "sso.subject": &identity.subject }).await? {
         id_of(user)?
     } else if let Some(user) = users.find_one(doc! { "email": &email }).await? {
         if !verified { return Err(AccountError::EmailUnverified); }
@@ -66,10 +66,11 @@ pub(crate) async fn sign_in(db: &Database, config: &SsoConfig, identity: &Identi
         users.update_one(doc! { "_id": &user_id, "name": { "$exists": false } }, doc! { "$set": { "name": name.chars().take(80).collect::<String>() } }).await?;
     }
 
-    let workspace = company_workspace(db, config).await?;
-    let role = if identity.roles.iter().any(|role| role == &config.admin_role) { "admin" } else { "member" };
+    let workspace = company_workspace(db, company).await?;
+    let role = if identity.roles.iter().any(|role| role == company.admin_role) { "admin" } else { "member" };
+    let members = db.collection::<Document>("workspace_members");
     // An owner is never demoted: the filter skips them, and the upsert then hits the unique member index.
-    match db.collection::<Document>("workspace_members").update_one(
+    match members.update_one(
         doc! { "workspaceId": &workspace, "userId": &user_id, "role": { "$ne": "owner" } },
         doc! { "$set": { "role": role }, "$setOnInsert": { "_id": ObjectId::new().to_hex(), "createdAt": DateTime::now() } },
     ).upsert(true).await {
@@ -77,15 +78,20 @@ pub(crate) async fn sign_in(db: &Database, config: &SsoConfig, identity: &Identi
         Err(error) if duplicate_key(&error) => {}
         Err(error) => return Err(error.into()),
     }
+    // Roles and deleting the workspace need an owner, so the first admin to sign in becomes one.
+    // ponytail: two first admins at the same moment can both become owner; harmless, and a transaction fixes it.
+    if role == "admin" && members.find_one(doc! { "workspaceId": &workspace, "role": "owner" }).await?.is_none() {
+        members.update_one(doc! { "workspaceId": &workspace, "userId": &user_id }, doc! { "$set": { "role": "owner" } }).await?;
+    }
     Ok((user_id, workspace))
 }
 
 /// The workspace every SSO user joins, created on the first sign-in. It is found by the issuer, not by name.
-async fn company_workspace(db: &Database, config: &SsoConfig) -> Result<String, AccountError> {
+async fn company_workspace(db: &Database, company: &Company<'_>) -> Result<String, AccountError> {
     let workspaces = db.collection::<Document>("workspaces");
     let upsert = || workspaces.find_one_and_update(
-        doc! { "ssoIssuer": &config.issuer },
-        doc! { "$setOnInsert": { "_id": ObjectId::new().to_hex(), "name": &config.workspace, "createdAt": DateTime::now() } },
+        doc! { "ssoIssuer": company.issuer },
+        doc! { "$setOnInsert": { "_id": ObjectId::new().to_hex(), "name": company.workspace, "createdAt": DateTime::now() } },
     ).upsert(true).return_document(ReturnDocument::After);
     // Two first sign-ins at once: one insert wins the unique index and the other reads it on the retry.
     let workspace = match upsert().await {
@@ -130,23 +136,25 @@ mod tests {
         // A user's own workspace that happens to share the company workspace's name is never joined.
         db.collection::<Document>("workspaces").insert_one(doc! { "_id": "own", "name": "SSO" }).await.unwrap();
 
-        let (user, workspace) = sign_in(&db, &config(), &identity("sub-1", "ana@acme.test", &[])).await.unwrap();
+        let (user, workspace) = sign_in(&db, &config().company(), &identity("sub-1", "ana@acme.test", &[])).await.unwrap();
         assert_ne!(workspace, "own");
         assert_eq!(users.count_documents(doc! {}).await.unwrap(), 1);
         assert_eq!(role(user.clone(), workspace.clone()).await, "member");
         let company = db.collection::<Document>("workspaces").find_one(doc! { "_id": &workspace }).await.unwrap().unwrap();
         assert_eq!(company.get_str("name"), Ok("SSO"));
 
-        let (again, same) = sign_in(&db, &config(), &identity("sub-1", "ana@acme.test", &["zapp-admin"])).await.unwrap();
+        // The first admin to sign in becomes the owner, so someone can manage roles and the workspace in Zapp...
+        let (again, same) = sign_in(&db, &config().company(), &identity("sub-1", "ana@acme.test", &["zapp-admin"])).await.unwrap();
         assert_eq!((&again, &same), (&user, &workspace));
-        assert_eq!(role(user.clone(), workspace.clone()).await, "admin");
-        sign_in(&db, &config(), &identity("sub-1", "ana@acme.test", &[])).await.unwrap();
-        assert_eq!(role(user.clone(), workspace.clone()).await, "member");
-
-        // An owner keeps ownership whatever the provider's roles say.
-        members.update_one(doc! { "userId": &user }, doc! { "$set": { "role": "owner" } }).await.unwrap();
-        sign_in(&db, &config(), &identity("sub-1", "ana@acme.test", &[])).await.unwrap();
         assert_eq!(role(user.clone(), workspace.clone()).await, "owner");
+        // ...and keeps ownership whatever the provider's roles say.
+        sign_in(&db, &config().company(), &identity("sub-1", "ana@acme.test", &[])).await.unwrap();
+        assert_eq!(role(user.clone(), workspace.clone()).await, "owner");
+        // Later admins are admins; losing the role makes them members again.
+        let (bob, _) = sign_in(&db, &config().company(), &identity("sub-5", "bob@acme.test", &["zapp-admin"])).await.unwrap();
+        assert_eq!(role(bob.clone(), workspace.clone()).await, "admin");
+        sign_in(&db, &config().company(), &identity("sub-5", "bob@acme.test", &[])).await.unwrap();
+        assert_eq!(role(bob.clone(), workspace.clone()).await, "member");
 
         // An existing password account is linked by email and loses its password.
         // Whoever registered that email with a password before SSO loses their sessions and tokens with it.
@@ -154,7 +162,7 @@ mod tests {
         let later = mongodb::bson::DateTime::from_millis(mongodb::bson::DateTime::now().timestamp_millis() + 3_600_000);
         db.collection::<Document>("user_sessions").insert_one(doc! { "_id": "s-old", "userId": "old", "expiresAt": later }).await.unwrap();
         db.collection::<Document>("api_tokens").insert_one(doc! { "_id": "t-old", "userId": "old" }).await.unwrap();
-        let (linked, _) = sign_in(&db, &config(), &identity("sub-2", "Old@Acme.test", &[])).await.unwrap();
+        let (linked, _) = sign_in(&db, &config().company(), &identity("sub-2", "Old@Acme.test", &[])).await.unwrap();
         assert_eq!(linked, "old");
         for collection in ["user_sessions", "api_tokens"] {
             assert_eq!(db.collection::<Document>(collection).count_documents(doc! { "userId": "old" }).await.unwrap(), 0, "{collection}");
@@ -164,19 +172,19 @@ mod tests {
         assert_eq!(old.get_document("sso").unwrap().get_str("subject"), Ok("sub-2"));
 
         // ...but never moved to a second identity.
-        assert!(matches!(sign_in(&db, &config(), &identity("sub-3", "old@acme.test", &[])).await, Err(AccountError::LinkedElsewhere)));
+        assert!(matches!(sign_in(&db, &config().company(), &identity("sub-3", "old@acme.test", &[])).await, Err(AccountError::LinkedElsewhere)));
 
         // An email the provider has not verified does not claim an existing account.
         users.insert_one(doc! { "_id": "pw", "email": "pw@acme.test", "passwordHash": "x" }).await.unwrap();
         let mut unverified = identity("sub-4", "pw@acme.test", &[]);
         unverified.email_verified = Some(false);
-        assert!(matches!(sign_in(&db, &config(), &unverified).await, Err(AccountError::EmailUnverified)));
+        assert!(matches!(sign_in(&db, &config().company(), &unverified).await, Err(AccountError::EmailUnverified)));
         assert!(users.find_one(doc! { "_id": "pw" }).await.unwrap().unwrap().get("passwordHash").is_some());
 
         // The email follows the provider, unless another account already has the new one.
-        sign_in(&db, &config(), &identity("sub-1", "ana.new@acme.test", &[])).await.unwrap();
+        sign_in(&db, &config().company(), &identity("sub-1", "ana.new@acme.test", &[])).await.unwrap();
         assert_eq!(users.find_one(doc! { "_id": &user }).await.unwrap().unwrap().get_str("email"), Ok("ana.new@acme.test"));
-        sign_in(&db, &config(), &identity("sub-1", "pw@acme.test", &[])).await.unwrap();
+        sign_in(&db, &config().company(), &identity("sub-1", "pw@acme.test", &[])).await.unwrap();
         assert_eq!(users.find_one(doc! { "_id": &user }).await.unwrap().unwrap().get_str("email"), Ok("ana.new@acme.test"));
         db.drop().await.unwrap();
     }

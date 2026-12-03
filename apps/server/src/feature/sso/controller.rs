@@ -9,7 +9,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::{
-    Sso,
+    Oidc, Sso,
     account::{AccountError, sign_in},
     token::{TokenError, pkce_challenge, safe_return, verify_id_token},
 };
@@ -34,8 +34,11 @@ fn failed(state: &AppState, code: &str) -> Response {
     redirect(&format!("{}/login?error={code}", state.web_origin))
 }
 
-fn enabled(state: &AppState) -> Result<&Sso, ApiError> {
-    state.sso.as_deref().ok_or(ApiError::NOT_FOUND)
+fn enabled(state: &AppState) -> Result<&Oidc, ApiError> {
+    match state.sso.as_deref() {
+        Some(Sso::Oidc(oidc)) => Ok(oidc),
+        _ => Err(ApiError::NOT_FOUND),
+    }
 }
 
 fn redirect_uri(state: &AppState) -> String {
@@ -140,7 +143,7 @@ pub(super) async fn callback(State(state): State<AppState>, headers: HeaderMap, 
             return Ok(failed(&state, "sso_failed"));
         }
     };
-    let (user, workspace) = match sign_in(&state.db, &sso.config, &identity).await {
+    let (user, workspace) = match sign_in(&state.db, &sso.config.company(), &identity).await {
         Ok(found) => found,
         Err(AccountError::LinkedElsewhere) => return Ok(failed(&state, "sso_account_linked")),
         Err(AccountError::EmailUnverified) => return Ok(failed(&state, "sso_email_unverified")),

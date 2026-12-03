@@ -1,7 +1,7 @@
 use axum::{Json, extract::State, http::{StatusCode, header}, response::IntoResponse};
 use mongodb::bson::Document;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{model::{Credentials, Session}, repository, service};
 use crate::{adapter::http::{ApiError, AppState}, feature::sso::PASSWORD_SIGN_IN_DISABLED};
@@ -23,9 +23,14 @@ pub(super) async fn extension_session(State(state): State<AppState>, session: Se
 /// Public. Lets the extension find the website that serves the sign-in page for this server, and the web app
 /// know whether to show the password form or the SSO button.
 pub(super) async fn config(State(state): State<AppState>) -> impl IntoResponse {
-    let sso = state.sso.as_ref().map(|sso| json!({ "name": sso.config.name }));
+    use crate::feature::sso::Sso;
+    let (sso, kratos) = match state.sso.as_deref() {
+        Some(Sso::Oidc(oidc)) => (json!({ "name": oidc.config.name }), Value::Null),
+        Some(Sso::Kratos(kratos)) => (Value::Null, json!({ "url": kratos.config.public_url })),
+        None => (Value::Null, Value::Null),
+    };
     ([(header::CACHE_CONTROL, "no-store")], Json(json!({
-        "webOrigin": state.web_origin, "auth": { "password": sso.is_none(), "sso": sso },
+        "webOrigin": state.web_origin, "auth": { "password": state.sso.is_none(), "sso": sso, "kratos": kratos },
     })))
 }
 

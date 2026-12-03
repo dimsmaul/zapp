@@ -33,7 +33,7 @@ async fn lazy_database() -> Database {
 
 #[tokio::test]
 async fn password_sign_in_is_off_with_sso() {
-    let router = app::router_with(lazy_database().await, None, Some(config("https://sso.test/")));
+    let router = app::router_with(lazy_database().await, None, Some(config("https://sso.test/").into()));
     let credentials = json!({ "email": "a@b.test", "password": "a long enough password" });
     for path in ["/api/v1/auth/login", "/api/v1/auth/register"] {
         let (status, body) = send(&router, post(path, credentials.clone())).await;
@@ -41,14 +41,14 @@ async fn password_sign_in_is_off_with_sso() {
         assert_eq!(body["code"], "PASSWORD_SIGN_IN_DISABLED", "{path}");
     }
     let (_, body) = send(&router, Request::get("/api/v1/config").body(Body::empty()).unwrap()).await;
-    assert_eq!(body["auth"], json!({ "password": false, "sso": { "name": "Keycloak" } }));
+    assert_eq!(body["auth"], json!({ "password": false, "sso": { "name": "Keycloak" }, "kratos": null }));
 }
 
 #[tokio::test]
 async fn config_without_sso_offers_passwords() {
     let router = app::router(lazy_database().await);
     let (_, body) = send(&router, Request::get("/api/v1/config").body(Body::empty()).unwrap()).await;
-    assert_eq!(body["auth"], json!({ "password": true, "sso": null }));
+    assert_eq!(body["auth"], json!({ "password": true, "sso": null, "kratos": null }));
 }
 
 async fn test_database() -> Database {
@@ -146,7 +146,7 @@ async fn sso_round_trip() {
     let database = test_database().await;
     let web_origin = std::env::var("ZAPP_WEB_ORIGIN").unwrap_or_else(|_| "http://localhost:5173".into());
     let (issuer, codes) = provider::start(format!("{}/api/v1/auth/sso/callback", web_origin.trim_end_matches('/'))).await;
-    let router = app::router_with(database.clone(), None, Some(config(&issuer)));
+    let router = app::router_with(database.clone(), None, Some(config(&issuer).into()));
     // `cookie` is what the browser sends back: the sign-in is bound to the browser that started it.
     let call = |path: String, cookie: Option<String>| {
         let router = router.clone();
@@ -239,7 +239,7 @@ async fn invitations_are_off_with_sso() {
     let later = DateTime::from_millis(DateTime::now().timestamp_millis() + 3_600_000);
     database.collection("workspace_members").insert_one(doc! { "_id": "m1", "workspaceId": "w1", "userId": "owner", "role": "owner" }).await.unwrap();
     database.collection("user_sessions").insert_one(doc! { "_id": credential_hash("owner-token"), "userId": "owner", "activeWorkspaceId": "w1", "expiresAt": later }).await.unwrap();
-    let router = app::router_with(database.clone(), None, Some(config("https://sso.test/")));
+    let router = app::router_with(database.clone(), None, Some(config("https://sso.test/").into()));
     let authed = |request: Request<Body>| {
         let (mut parts, body) = request.into_parts();
         parts.headers.insert("authorization", "Bearer owner-token".parse().unwrap());

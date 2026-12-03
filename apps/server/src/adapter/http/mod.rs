@@ -15,7 +15,7 @@ pub(crate) use error::ApiError;
 
 use crate::{
     adapter::{mongo, s3::Storage},
-    feature::{auth, capture, comments, debugger, folders, mcp, recording_links, reports, reproductions, sso::{self, SsoConfig}, tokens, workspaces},
+    feature::{auth, capture, comments, debugger, folders, mcp, recording_links, reports, reproductions, sso::{self, External}, tokens, workspaces},
 };
 
 #[derive(Clone)]
@@ -35,7 +35,7 @@ pub fn router_with_storage(db: Database, storage: Option<Storage>) -> Router {
     router_with(db, storage, None)
 }
 
-pub async fn serve(addr: SocketAddr, db: Database, storage: Option<Storage>, sso: Option<SsoConfig>) -> io::Result<()> {
+pub async fn serve(addr: SocketAddr, db: Database, storage: Option<Storage>, sso: Option<External>) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
     println!(
         "Zapp backend {} listening on http://{}",
@@ -61,7 +61,7 @@ pub async fn shutdown_signal() {
     tokio::select! { () = interrupt => {}, () = terminate => {} }
 }
 
-pub fn router_with(db: Database, storage: Option<Storage>, sso: Option<SsoConfig>) -> Router {
+pub fn router_with(db: Database, storage: Option<Storage>, sso: Option<External>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "OK" }))
         .route("/readyz", get(ready))
@@ -98,7 +98,7 @@ pub fn router_with(db: Database, storage: Option<Storage>, sso: Option<SsoConfig
                 .unwrap_or_else(|_| "http://localhost:5173".to_owned())
                 .trim_end_matches('/')
                 .to_owned(),
-            sso: sso.map(|config| std::sync::Arc::new(sso::Sso::new(config))),
+            sso: sso.map(|external| std::sync::Arc::new(sso::Sso::new(external))),
         })
         .layer(axum::middleware::map_response(envelope_rejections))
 }

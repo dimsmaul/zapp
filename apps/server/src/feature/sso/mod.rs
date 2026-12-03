@@ -8,7 +8,7 @@ use axum::{Router, http::StatusCode, routing::{get, post}};
 
 use crate::adapter::http::{ApiError, AppState};
 
-pub use config::SsoConfig;
+pub use config::{External, KratosConfig, SsoConfig};
 
 pub(crate) const PASSWORD_SIGN_IN_DISABLED: ApiError = ApiError(
     StatusCode::FORBIDDEN, "PASSWORD_SIGN_IN_DISABLED", "This server signs in through SSO.",
@@ -17,15 +17,35 @@ pub(crate) const INVITES_DISABLED: ApiError = ApiError(
     StatusCode::FORBIDDEN, "INVITES_DISABLED", "Members join through SSO on this server, not by invitation.",
 );
 
-/// SSO as the running server holds it.
-pub(crate) struct Sso {
+/// The external sign-in the running server uses.
+pub(crate) enum Sso {
+    Oidc(Oidc),
+    Kratos(Kratos),
+}
+
+pub(crate) struct Oidc {
     pub config: SsoConfig,
     pub provider: provider::Provider,
 }
 
+pub(crate) struct Kratos {
+    pub config: KratosConfig,
+    pub http: reqwest::Client,
+}
+
 impl Sso {
-    pub(crate) fn new(config: SsoConfig) -> Self {
-        Self { config, provider: provider::Provider::new() }
+    pub(crate) fn new(external: External) -> Self {
+        match external {
+            External::Oidc(config) => Self::Oidc(Oidc { config, provider: provider::Provider::new() }),
+            External::Kratos(config) => Self::Kratos(Kratos {
+                config,
+                http: reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .expect("the HTTP client builds with static settings"),
+            }),
+        }
     }
 }
 
