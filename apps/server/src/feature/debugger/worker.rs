@@ -193,3 +193,40 @@ fn retry_after(attempt: i32) -> DateTime {
 fn after(millis: i64) -> DateTime {
     DateTime::from_millis(DateTime::now().timestamp_millis() + millis)
 }
+
+#[cfg(test)]
+mod tests {
+    use mongodb::bson::{Document, doc};
+
+    use super::{after, sweep_abandoned_drafts};
+
+    #[tokio::test]
+    #[ignore = "requires an isolated MongoDB database in ZAPP_TEST_MONGODB_URI"]
+    async fn sweeps_only_expired_unpublished_drafts() {
+        let client = mongodb::Client::with_uri_str(std::env::var("ZAPP_TEST_MONGODB_URI").unwrap()).await.unwrap();
+        let db = client.database(&format!("zapp_test_{}", mongodb::bson::oid::ObjectId::new()));
+        crate::adapter::mongo::migrate(&db).await.unwrap();
+        let draft = |id: &str, status: &str, expires_in_ms: i64| doc! {
+            "_id": id, "workspaceId": "w1", "status": status, "expiresAt": after(expires_in_ms),
+            "artifacts": { "media": format!("drafts/{id}/capture"), "debugger": format!("drafts/{id}/debugger"), "contentType": "video/webm" },
+        };
+        let drafts = db.collection::<Document>("capture_drafts");
+        drafts.insert_many([
+            draft("abandoned", "uploading", -3_600_000),
+            draft("in-progress", "uploading", 600_000),
+            draft("published", "published", -3_600_000),
+        ]).await.unwrap();
+
+        sweep_abandoned_drafts(&db).await.unwrap();
+
+        let mut left: Vec<String> = Vec::new();
+        for id in ["abandoned", "in-progress", "published"] {
+            if drafts.find_one(doc! { "_id": id }).await.unwrap().is_some() { left.push(id.to_owned()); }
+        }
+        assert_eq!(left, ["in-progress", "published"]);
+        let queued = db.collection::<Document>("artifact_cleanup").find_one(doc! { "objectKey": "drafts/abandoned/capture" }).await.unwrap();
+        assert!(queued.is_some());
+        assert_eq!(db.collection::<Document>("artifact_cleanup").count_documents(doc! {}).await.unwrap(), 2);
+        db.drop().await.unwrap();
+    }
+}

@@ -73,3 +73,45 @@ async fn reproductions_are_only_as_visible_as_their_report() {
     assert!(page["nextCursor"].is_string());
     database.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated MongoDB database in ZAPP_TEST_MONGODB_URI"]
+async fn deleting_a_report_or_a_workspace_removes_what_belongs_to_it() {
+    let client = Client::with_uri_str(std::env::var("ZAPP_TEST_MONGODB_URI").unwrap()).await.unwrap();
+    let database = client.database(&format!("zapp_test_{}", mongodb::bson::oid::ObjectId::new()));
+    db::migrate(&database).await.unwrap();
+    let later = DateTime::from_millis(DateTime::now().timestamp_millis() + 3_600_000);
+    database.collection("workspaces").insert_one(doc! { "_id": "w1", "name": "W" }).await.unwrap();
+    database.collection("workspace_members").insert_one(doc! { "_id": "m1", "workspaceId": "w1", "userId": "owner", "role": "owner" }).await.unwrap();
+    database.collection("user_sessions").insert_one(
+        doc! { "_id": credential_hash("owner-token"), "userId": "owner", "activeWorkspaceId": "w1", "expiresAt": later },
+    ).await.unwrap();
+    database.collection("reports").insert_one(doc! {
+        "_id": "r1", "workspaceId": "w1", "draftId": "draft-r1", "visibility": "private", "reporterId": "owner",
+        "media": {}, "debuggerStatus": "not_uploaded", "createdAt": DateTime::now(),
+    }).await.unwrap();
+    let reproduction = |id: &str| doc! {
+        "_id": id, "workspaceId": "w1", "name": id, "reportId": "r1", "createdBy": "owner", "createdAt": DateTime::now(),
+        "stepsJson": "[]", "stepCount": 0, "headersJson": "[]",
+    };
+    database.collection("reproductions").insert_one(reproduction("rp1")).await.unwrap();
+    let router = app::router(database.clone());
+    let delete = |path: &str| Request::delete(path).header("authorization", "Bearer owner-token").body(Body::empty()).unwrap();
+    let count = |collection: &'static str| {
+        let database = database.clone();
+        async move { database.collection::<mongodb::bson::Document>(collection).count_documents(doc! { "workspaceId": "w1" }).await.unwrap() }
+    };
+
+    assert_eq!(router.clone().oneshot(delete("/api/v1/reports/r1")).await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(count("reproductions").await, 0);
+
+    // A workspace with no reports left can be deleted, and takes its folders, links and reproductions with it.
+    database.collection("folders").insert_one(doc! { "_id": "f1", "workspaceId": "w1", "name": "F", "createdAt": DateTime::now() }).await.unwrap();
+    database.collection("recording_links").insert_one(doc! { "_id": "l1", "workspaceId": "w1", "token": "zr_x", "createdAt": DateTime::now() }).await.unwrap();
+    database.collection("reproductions").insert_one(reproduction("rp2")).await.unwrap();
+    assert_eq!(router.clone().oneshot(delete("/api/v1/workspaces/w1")).await.unwrap().status(), StatusCode::NO_CONTENT);
+    for collection in ["folders", "recording_links", "reproductions", "workspace_members"] {
+        assert_eq!(count(collection).await, 0, "{collection} left behind");
+    }
+    database.drop().await.unwrap();
+}
