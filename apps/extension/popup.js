@@ -224,14 +224,17 @@ act($('switch-workspace'), 'click', showWorkspace)
 act($('screenshot'), 'click', async () => { await send('screenshot'); closePanel() })
 // In the in-page panel, the page overlay shows a 3-2-1 circle in the middle of the screen first.
 // Clicking the circle (or pressing Escape) cancels. The popup window fallback starts at once.
+// The result comes back from the panel's content script through the extension, which the page cannot fake.
 function countdown() {
+  const nonce = new URLSearchParams(location.search).get('panel')
   return new Promise((resolve) => {
-    const onMessage = (event) => {
-      if (event.source !== parent || !['zapp-countdown-done', 'zapp-countdown-cancel'].includes(event.data)) return
-      removeEventListener('message', onMessage)
-      resolve(event.data === 'zapp-countdown-done')
+    const onMessage = (message, sender) => {
+      if (message?.to !== 'popup' || message.type !== 'countdown' || sender.id !== chrome.runtime.id
+        || !sender.tab || sender.frameId !== 0 || !nonce || message.panel !== nonce) return
+      chrome.runtime.onMessage.removeListener(onMessage)
+      resolve(message.done === true)
     }
-    addEventListener('message', onMessage)
+    chrome.runtime.onMessage.addListener(onMessage)
     parent.postMessage('zapp-countdown', '*')
   })
 }
@@ -254,17 +257,9 @@ for (const next of ['tab', 'desktop']) {
 }
 void chrome.storage.local.get('recordArea').then(({ recordArea }) => setArea(recordArea === 'desktop' ? 'desktop' : 'tab'))
 
-function chooseScreen() {
-  return new Promise((resolve) => {
-    chrome.desktopCapture.chooseDesktopMedia(['tab', 'window', 'screen'], (streamId) => resolve(streamId || ''))
-  })
-}
-
 act($('record'), 'click', async () => {
-  const streamId = area === 'desktop' ? await chooseScreen() : undefined
-  if (area === 'desktop' && !streamId) return // the share dialog was cancelled
   if (embedded && !await countdown()) return
-  await send('start', { area, streamId })
+  await send('start', { area })
   closePanel()
 })
 act($('pause'), 'click', async () => {
@@ -302,6 +297,11 @@ $('close-panel').addEventListener('click', closePanel)
 $('drafts').addEventListener('click', () => chrome.tabs.create({ url: chrome.runtime.getURL('preview.html') }))
 
 init().catch(async (error) => {
+  // Framed by a website rather than opened by the extension (no valid panel nonce): show nothing to click on.
+  if (error.message === 'Unrecognized extension page.') {
+    document.body.replaceChildren()
+    return
+  }
   if (error instanceof ApiError && error.status === 401 && account?.origin) {
     await commit({ origin: account.origin })
     showLogin()

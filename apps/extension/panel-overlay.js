@@ -61,7 +61,10 @@
         ring.remove()
         if (!host?.isConnected) return
         if (!done) panel.hidden = false
-        frame.contentWindow?.postMessage(done ? 'zapp-countdown-done' : 'zapp-countdown-cancel', extensionUrl.slice(0, -1))
+        // Through the extension, not window.postMessage: the page shares this window and could post the same
+        // message to skip or cancel the countdown. The panel's nonce keeps other tabs' panels out of it.
+        const nonce = new URL(url).searchParams.get('panel')
+        chrome.runtime.sendMessage({ to: 'popup', type: 'countdown', done, panel: nonce }).catch(() => {})
       }
       const onKey = (event) => {
         if (event.key === 'Escape') finish(false)
