@@ -117,8 +117,22 @@
   }
 
   window.addEventListener('resize', () => { if (host) place(position.x, position.y) }, { passive: true })
+  // A page that logs in a loop would otherwise send one extension message per console call. Forward at most
+  // 50 a second, and stop at the recording's event cap (6000), past which the background drops them anyway.
+  let forwarded = 0
+  let windowStart = 0
+  let inWindow = 0
+  const allowForward = () => {
+    const now = performance.now()
+    if (now - windowStart >= 1000) { windowStart = now; inWindow = 0 }
+    if (forwarded >= 6000 || inWindow >= 50) return false
+    forwarded += 1
+    inWindow += 1
+    return true
+  }
   window.addEventListener('zapp:page-observation', (event) => {
     if (!state || state.paused || typeof event.detail !== 'string' || event.detail.length > 4500) return
+    if (!allowForward()) return
     try {
       const data = JSON.parse(event.detail)
       if (data && ['console', 'resource'].includes(data.kind)) void send('page-event', { data }).catch(() => {})
@@ -138,6 +152,7 @@
       return
     }
     if (message.type !== 'show' && !(message.type === 'update' && state?.id === message.id)) return
+    if (message.type === 'show' && state?.id !== message.id) forwarded = 0 // a new recording gets a fresh cap
     state = message
     receivedAt = performance.now()
     show()

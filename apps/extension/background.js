@@ -93,6 +93,13 @@ async function openRecorder() {
   await offscreen
 }
 
+// The offscreen recorder is a whole renderer process; close it once nothing is being recorded. Not while a
+// recording is kept for a retried Stop, which still needs its chunks.
+async function closeRecorder() {
+  if (recording || starting) return
+  await chrome.offscreen.closeDocument().catch(() => {})
+}
+
 async function activeTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   if (!tab || !/^https?:\/\//.test(tab.url ?? '')) throw new Error('Open a website tab to capture it.')
@@ -218,6 +225,7 @@ async function start({ area } = {}) {
     await chrome.action.setBadgeText({ text: 'REC' }).catch(() => {})
   } finally {
     starting = false
+    if (!recording) await closeRecorder() // the start failed or was cancelled
   }
 }
 
@@ -285,11 +293,13 @@ async function finish(session) {
     if (error.message === 'The selected tab produced no video.' || error.message === 'The recorder has closed.') {
       recording = null
       await chrome.action.setBadgeText({ text: '' }).catch(() => {})
+      await closeRecorder()
     }
     throw error
   }
   recording = null
   await chrome.action.setBadgeText({ text: '' }).catch(() => {})
+  await closeRecorder() // the draft is already saved in IndexedDB
   await preview(session.tabId, session.draft.id)
 }
 
