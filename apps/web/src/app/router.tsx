@@ -10,6 +10,7 @@ import {
 import { SectionSkeleton } from "@/components/skeletons";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { safeReturn } from "@/features/auth/api";
 import { isActive, useSession } from "@/features/auth/session";
 
 const root = createRootRoute({
@@ -39,12 +40,25 @@ const login = createRoute({
   path: "/login",
   // ref=extension: the Zapp extension opened this page to sign in; state comes back to it.
   // next: a page to return to after signing in (only recording links use it).
-  validateSearch: (search: Record<string, unknown>): { ref?: string; state?: string; next?: string } => ({
+  // error: why an SSO sign-in came back without signing in (one of a fixed set of codes).
+  validateSearch: (search: Record<string, unknown>): { ref?: string; state?: string; next?: string; error?: string } => ({
     ref: typeof search.ref === "string" ? search.ref : undefined,
     state: typeof search.state === "string" ? search.state : undefined,
     next: typeof search.next === "string" && /^\/r\/[\w-]{1,128}$/.test(search.next) ? search.next : undefined,
+    error: typeof search.error === "string" ? search.error : undefined,
   }),
   component: lazyRouteComponent(() => import("@/features/auth/page"), "AuthPage"),
+});
+
+// The SSO callback sends the browser here with a one-time code and the page to return to.
+const ssoLogin = createRoute({
+  getParentRoute: () => root,
+  path: "/login/sso",
+  validateSearch: (search: Record<string, unknown>): { code?: string; back: string } => ({
+    code: typeof search.code === "string" ? search.code : undefined,
+    back: safeReturn(search.return),
+  }),
+  component: lazyRouteComponent(() => import("@/features/auth/sso-page"), "SsoPage"),
 });
 
 // The app's sidebar. It wraps every page of the signed-in app and a Zapp's own page, so it stays mounted
@@ -164,7 +178,7 @@ const share = createRoute({
 });
 
 export const router = createRouter({
-  routeTree: root.addChildren([index, login, invite, record, signedIn.addChildren([guarded.addChildren([workspaces, workspaceSettings, settings, reports, folders, folderDetail, recordingLinks, reproduce, reproduceDetail]), share])]),
+  routeTree: root.addChildren([index, login, ssoLogin, invite, record, signedIn.addChildren([guarded.addChildren([workspaces, workspaceSettings, settings, reports, folders, folderDetail, recordingLinks, reproduce, reproduceDetail]), share])]),
   defaultPreload: "intent",
   // Shown while a lazily loaded page is still being fetched.
   defaultPendingComponent: () => <div className="p-4 sm:p-6 lg:p-8"><SectionSkeleton label="Loading the page" /></div>,

@@ -3,6 +3,7 @@ import { KeyRound, MailPlus, Settings2, Users } from "lucide-react";
 import { useState } from "react";
 import { SettingsLayout, type SettingsSection } from "@/components/settings-layout";
 import { SectionSkeleton } from "@/components/skeletons";
+import { useAuthConfig } from "@/features/auth/api";
 import { useSession } from "@/features/auth/session";
 import { listWorkspaces } from "./api";
 import { GeneralSection } from "./settings/general";
@@ -31,7 +32,9 @@ export function WorkspaceSettingsPage() {
   });
   const workspace = workspaces.data?.items.find((item) => item.id === session?.workspaceId);
   const isAdmin = workspace?.role === "owner" || workspace?.role === "admin";
-  const visible = sections.filter((item) => isAdmin || !item.adminOnly);
+  // With SSO, who may join is decided at the provider, so there are no invitations.
+  const sso = Boolean(useAuthConfig().data?.sso);
+  const visible = sections.filter((item) => (isAdmin || !item.adminOnly) && !(sso && item.id === "invitations"));
   const current = visible.find((item) => item.id === section)?.id ?? visible[0]?.id;
 
   return (

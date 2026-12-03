@@ -1,5 +1,34 @@
+import { useQuery } from "@tanstack/react-query";
 import { request } from "@/lib/api";
 import type { Session } from "./session";
+
+/** How this server signs people in: passwords, or the company's SSO (then passwords and invitations are off). */
+export type AuthConfig = { password: boolean; sso: { name: string } | null };
+
+export function getAuthConfig(signal?: AbortSignal) {
+  // Servers from before SSO send no `auth`: they sign in with passwords.
+  return request<{ auth?: AuthConfig }>("/config", { signal }).then((config) => config.auth ?? { password: true, sso: null });
+}
+
+export function useAuthConfig() {
+  return useQuery({ queryKey: ["auth-config"], queryFn: ({ signal }) => getAuthConfig(signal), staleTime: Infinity, retry: 1 });
+}
+
+/** A path on this site, or `/`: never another origin, so the SSO round trip cannot be an open redirect. */
+export function safeReturn(path: unknown) {
+  return typeof path === "string" && path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\")
+    && path.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(path) ? path : "/";
+}
+
+/** Where the SSO button goes: the server sends the browser on to the provider, then back to `back`. */
+export function ssoStartUrl(back: string) {
+  return `/api/v1/auth/sso/start?return=${encodeURIComponent(safeReturn(back))}`;
+}
+
+/** Trades the one-time code the SSO callback put in the URL for a session. */
+export function exchangeSso(code: string) {
+  return request<Session>("/auth/sso/exchange", { method: "POST", body: { code } });
+}
 
 type Credentials = { email: string; password: string };
 

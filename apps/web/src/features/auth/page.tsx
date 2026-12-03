@@ -7,9 +7,17 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { errorMessage } from "@/lib/api";
 import { signInExtension } from "@/lib/extension";
-import { authenticate, extensionSession } from "./api";
+import { authenticate, extensionSession, ssoStartUrl, useAuthConfig } from "./api";
 import { isActive, useSession } from "./session";
 import { AuthShowcase } from "./showcase";
+
+// Why an SSO sign-in came back without signing in. The server only sends these codes.
+const ssoErrors: Record<string, string> = {
+  sso_cancelled: "Sign-in was cancelled.",
+  sso_expired: "The sign-in took too long or was already used. Try again.",
+  sso_account_linked: "This email is already linked to another sign-in. Ask your Zapp admin.",
+  sso_email_unverified: "Verify your email with your sign-in provider first, then try again.",
+};
 
 export function AuthPage() {
   const navigate = useNavigate();
@@ -17,7 +25,11 @@ export function AuthPage() {
   const setSession = useSession((state) => state.setSession);
   const [mode, setMode] = useState<"login" | "register">("login");
   const registering = mode === "register";
-  const { ref, state, next } = useSearch({ from: "/login" });
+  const { ref, state, next, error } = useSearch({ from: "/login" });
+  const config = useAuthConfig();
+  const sso = config.data?.sso ?? null;
+  // After SSO, come back here for the extension handoff, or go on to the recording link, or home.
+  const back = ref === "extension" && state ? `/login?ref=extension&state=${encodeURIComponent(state)}` : next ?? "/";
   // The extension opened this page (ref=extension) with a one-off state that it checks when we hand the session back.
   const forExtension = ref === "extension" && Boolean(state);
   const current = useSession((value) => value.session);
@@ -68,6 +80,16 @@ export function AuthPage() {
                 : registering ? "Use at least 12 characters for your password." : "Sign in to your Zapp workspaces and reports."}
             </p>
           </div>
+          {error && <Alert variant="destructive"><AlertDescription>{ssoErrors[error] ?? "Sign-in failed. Try again."}</AlertDescription></Alert>}
+          {config.isPending ? null : sso ? (
+            <div className="grid gap-3">
+              {handoff.isError && <Alert variant="destructive"><AlertDescription>{errorMessage(handoff.error)}</AlertDescription></Alert>}
+              {handoff.isPending && <Alert><AlertDescription>Connecting the extension…</AlertDescription></Alert>}
+              {handoff.isSuccess && <Alert><AlertDescription>The extension is connected. This tab will close.</AlertDescription></Alert>}
+              {/* A plain link: the server sends the browser on to the provider. */}
+              <Button asChild size="lg"><a href={ssoStartUrl(back)}>Sign in with {sso.name}</a></Button>
+            </div>
+          ) : (
           <form onSubmit={submit}>
             <FieldGroup>
               {(auth.isError || handoff.isError) && <Alert variant="destructive"><AlertDescription>{errorMessage(auth.error ?? handoff.error)}</AlertDescription></Alert>}
@@ -86,15 +108,16 @@ export function AuthPage() {
               </Field>
             </FieldGroup>
           </form>
+          )}
         </div>
 
-        <p className="text-sm text-muted-foreground">
+        {!sso && <p className="text-sm text-muted-foreground">
           {registering ? "Already have an account? " : "New to Zapp? "}
           <button type="button" className="font-medium text-foreground underline underline-offset-4" onClick={() => {
             auth.reset();
             setMode(registering ? "login" : "register");
           }}>{registering ? "Sign in" : "Create an account"}</button>
-        </p>
+        </p>}
       </section>
     </main>
   );
