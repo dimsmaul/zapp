@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, getRouteApi, useLocation, useNavigate } from "@tanstack/react-router";
 import { Check, ChevronDown, Home, Link2, LocateFixed, Search, Settings, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup, ButtonGroupSeparator } from "@/components/ui/button-group";
@@ -44,6 +44,8 @@ function describe(event: TimelineEvent) {
     : [data.level, data.message ?? data.targetLabel];
   return fields.filter((value) => typeof value === "string" || typeof value === "number").join(" ") || event.kind;
 }
+
+const isProcessing = (status: DebuggerStatus | undefined) => status === "pending" || status === "processing";
 
 function isConsoleError(event: TimelineEvent) {
   return event.category === "console" && event.data?.level === "error";
@@ -206,10 +208,12 @@ export function SharePage() {
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
     retry: false,
-    refetchInterval: (query) => {
-      const status = query.state.data?.pages[0]?.debuggerStatus;
-      return status === "pending" || status === "processing" ? 3000 : false;
-    },
+    // A refetch reloads every page already loaded, so only poll while the worker is still processing; once the
+    // data is ready it never changes.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    staleTime: (query) => (isProcessing(query.state.data?.pages[0]?.debuggerStatus) ? 0 : Infinity),
+    refetchInterval: (query) => (isProcessing(query.state.data?.pages[0]?.debuggerStatus) ? 3000 : false),
   });
   // The drawer keeps showing the last request while it slides out, so remember which one it was.
   const [lastRequestId, setLastRequestId] = useState<string>();
@@ -222,17 +226,21 @@ export function SharePage() {
   });
   const networkDetail = detail.data;
 
-  const allEvents = events.data?.pages.flatMap((page) => page.items) ?? [];
+  // Memoized on the data and filters, not on playback: following the video re-renders this page several times a
+  // second, and these walk every loaded event.
+  const allEvents = useMemo(() => events.data?.pages.flatMap((page) => page.items) ?? [], [events.data]);
   const term = filter.trim().toLowerCase();
-  const rows = allEvents.filter((event) => {
+  const rows = useMemo(() => allEvents.filter((event) => {
     // Console is the full timeline: user actions, console messages, and the app's API calls.
     if (view === "action" && event.category !== "action") return false;
     if (view === "network" && errorsOnly && !isNetworkError(event)) return false;
     if (view === "network" && typeFilter !== "all" && resourceGroup(event) !== typeFilter) return false;
     return !term || `${event.kind} ${describe(event)}`.toLowerCase().includes(term);
-  });
+  }), [allEvents, view, errorsOnly, typeFilter, term]);
+  const networkRows = useMemo(() => (view === "network" ? rows.map(networkRow) : []), [rows, view]);
+  const eventRows = useMemo(() => (view !== "network" ? rows.map(eventRow) : []), [rows, view]);
   // Points on the video's timeline: failed requests, console errors, and comments that mention a time.
-  const errorMarkers = allEvents.filter((event) => isNetworkError(event) || isConsoleError(event)).slice(0, 24).map((event): Marker => {
+  const errorMarkers = useMemo(() => allEvents.filter((event) => isNetworkError(event) || isConsoleError(event)).slice(0, 24).map((event): Marker => {
     if (event.category === "console") {
       return { id: event.id, offsetMs: event.offsetMs, kind: "error", text: "!", label: `Console error: ${String(event.data?.message ?? "").slice(0, 120)}` };
     }
@@ -242,13 +250,22 @@ export function SharePage() {
       text: status === "—" ? "ERR" : status,
       label: `${status === "—" ? "Request failed" : `HTTP ${status}`} · ${method} ${path}`,
     };
-  });
-  const commentMarkers = (commentsQuery.data?.pages.flatMap((page) => page.items) ?? []).flatMap((comment) =>
-    commentTimes(comment).map((offsetMs, index): Marker => ({
-      id: `comment-${comment.id}-${index}`, offsetMs, kind: "comment", text: "",
-      label: `${comment.authorEmail ?? "Someone"}: ${comment.body.slice(0, 140)}`,
-    })));
-  const markers = [...errorMarkers, ...commentMarkers];
+  }), [allEvents]);
+  const markers = useMemo(() => [
+    ...errorMarkers,
+    ...(commentsQuery.data?.pages.flatMap((page) => page.items) ?? []).flatMap((comment) =>
+      commentTimes(comment).map((offsetMs, index): Marker => ({
+        id: `comment-${comment.id}-${index}`, offsetMs, kind: "comment", text: "",
+        label: `${comment.authorEmail ?? "Someone"}: ${comment.body.slice(0, 140)}`,
+      }))),
+  ], [errorMarkers, commentsQuery.data]);
+  // Stable handlers, so the memoized tables skip the re-renders that playback causes.
+  const selectRequest = useCallback((rowId: string) => setSelection({ reportId: id, requestId: rowId }), [id]);
+  const seekTo = useCallback((row: EventRow) => seekVideo(video.current, row.offsetMs / 1000), []);
+  const reproduceFrom = useCallback((row: EventRow) => setReproducing({
+    offsetMs: row.offsetMs, label: `${row.verb ?? ""} ${row.text}`.trim(),
+    nextActionMs: allEvents.filter((event) => event.category === "action" && event.offsetMs > row.offsetMs).reduce<number | null>((least, event) => (least === null || event.offsetMs < least ? event.offsetMs : least), null),
+  }), [allEvents]);
   const inspecting = view === "network" && Boolean(requestId);
   const [drawerMounted, setDrawerMounted] = useState(false);
   useEffect(() => {
@@ -458,22 +475,19 @@ export function SharePage() {
                 )}
                 {rows.length > 0 && view === "network" && (
                   <NetworkTable
-                    rows={rows.map(networkRow)}
+                    rows={networkRows}
                     selectedId={requestId}
                     activeId={activeId}
-                    onSelect={(rowId) => setSelection({ reportId: id, requestId: rowId })}
+                    onSelect={selectRequest}
                   />
                 )}
                 {rows.length > 0 && view !== "network" && (
                   <EventTable
-                    rows={rows.map(eventRow)}
+                    rows={eventRows}
                     label={view === "console" ? "Console" : "User actions"}
                     activeId={activeId}
-                    onSelect={attachmentType === "video" ? (row) => seekVideo(video.current, row.offsetMs / 1000) : undefined}
-                    onReproduce={isDesktop && token && report.data?.workspaceId ? (row) => setReproducing({
-                      offsetMs: row.offsetMs, label: `${row.verb ?? ""} ${row.text}`.trim(),
-                      nextActionMs: allEvents.filter((event) => event.category === "action" && event.offsetMs > row.offsetMs).reduce<number | null>((least, event) => (least === null || event.offsetMs < least ? event.offsetMs : least), null),
-                    }) : undefined}
+                    onSelect={attachmentType === "video" ? seekTo : undefined}
+                    onReproduce={isDesktop && token && report.data?.workspaceId ? reproduceFrom : undefined}
                   />
                 )}
                 {events.hasNextPage && <div ref={sentinel} className="p-4" aria-live="polite">

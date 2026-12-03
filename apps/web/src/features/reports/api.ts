@@ -71,8 +71,8 @@ type EventPage = Page<TimelineEvent> & { debuggerStatus: DebuggerStatus };
 export type NetworkDetail = { event: TimelineEvent; details: Record<string, unknown> | null };
 export type ReportAccess = { token?: string; shareToken?: string };
 
-function pageSearch(cursor: string | null) {
-  const params = new URLSearchParams({ limit: "30" });
+function pageSearch(cursor: string | null, limit = 30) {
+  const params = new URLSearchParams({ limit: String(limit) });
   if (cursor) params.set("cursor", cursor);
   return params.toString();
 }
@@ -98,7 +98,8 @@ export function getReport(id: string, access: ReportAccess, signal: AbortSignal)
 }
 
 export function listEvents(id: string, view: "events" | "network", access: ReportAccess, cursor: string | null, signal: AbortSignal) {
-  return request<EventPage>(`/reports/${encodeURIComponent(id)}/${view}?${pageSearch(cursor)}`, { ...access, signal });
+  // Event summaries are small; bigger pages mean far fewer requests for a long recording.
+  return request<EventPage>(`/reports/${encodeURIComponent(id)}/${view}?${pageSearch(cursor, 250)}`, { ...access, signal });
 }
 
 export function getNetworkRequest(id: string, requestId: string, access: ReportAccess, signal: AbortSignal) {

@@ -1,5 +1,5 @@
 import { CircleAlert, Globe, Info, MousePointerClick, Repeat, Terminal, TriangleAlert } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, memo } from "react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HeaderRow, rowClass, tableText } from "./devtools-table";
 import { clock } from "./player";
@@ -51,8 +51,11 @@ function markup(text: string): ReactNode {
   });
 }
 
-/** Console and Action lists: time, an icon for the kind of event, and its text. */
-export function EventTable({ rows, label, activeId, onSelect, onReproduce }: {
+/**
+ * Console and Action lists: time, an icon for the kind of event, and its text. Memoized: following the video
+ * re-renders the report page several times a second, and the list only needs to change when the active row does.
+ */
+export const EventTable = memo(function EventTable({ rows, label, activeId, onSelect, onReproduce }: {
   rows: EventRow[];
   label: string;
   /** The event playing at the video's current position, when following the timeline. */
@@ -95,4 +98,4 @@ export function EventTable({ rows, label, activeId, onSelect, onReproduce }: {
       })}
     </div>
   );
-}
+});

@@ -41,6 +41,8 @@ export function useComments(token: string, reportId: string, enabled = true) {
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.nextCursor,
     retry: false,
+    // A refetch reloads every loaded page; posting a comment updates this cache directly.
+    refetchOnWindowFocus: false,
   });
 }
 

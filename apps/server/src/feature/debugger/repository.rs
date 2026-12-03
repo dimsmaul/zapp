@@ -42,7 +42,8 @@ async fn list(db: &Database, report_id: &str, category: Option<&str>, page: Page
             doc! { "offsetMs": offset, "_id": { "$gt": id } },
         ]);
     }
-    let limit = i64::from(page.limit.unwrap_or(50).clamp(1, 100));
+    // Summaries only (details load per request), so a page of 500 stays small.
+    let limit = i64::from(page.limit.unwrap_or(50).clamp(1, 500));
     let mut events: Vec<Document> = db.collection::<Document>("report_events").find(filter)
         .projection(doc! { "_id": 1, "offsetMs": 1, "category": 1, "kind": 1, "schemaVersion": 1, "data": 1 })
         .sort(doc! { "offsetMs": 1, "_id": 1 }).limit(limit + 1).await?.try_collect().await?;
