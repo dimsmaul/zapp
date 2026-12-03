@@ -347,6 +347,50 @@ async fn finalize_reuses_report_and_protects_published_media() {
     db.drop().await.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires an isolated MongoDB database in ZAPP_TEST_MONGODB_URI"]
+async fn access_token_needs_capture_scope_and_membership_to_upload() {
+    let client = Client::with_uri_str(std::env::var("ZAPP_TEST_MONGODB_URI").unwrap()).await.unwrap();
+    let database = client.database(&format!("zapp_test_{}", mongodb::bson::oid::ObjectId::new()));
+    db::migrate(&database).await.unwrap();
+    database.collection("workspace_members").insert_many([
+        doc! { "_id": "member-1", "workspaceId": "workspace-1", "userId": "agent-user", "role": "member" },
+        doc! { "_id": "member-2", "workspaceId": "workspace-2", "userId": "someone-else", "role": "owner" },
+    ]).await.unwrap();
+    // zk_agent-test has the capture scope; zk_mcp-only was made before scopes existed.
+    database.collection("api_tokens").insert_many([
+        doc! { "_id": zapp_backend::capture::credential_hash("zk_agent-test"), "userId": "agent-user", "scopes": ["capture"] },
+        doc! { "_id": zapp_backend::capture::credential_hash("zk_mcp-only"), "userId": "agent-user" },
+    ]).await.unwrap();
+    let store = zapp_backend::storage::Storage::new(
+        "test-bucket", "auto", "test-id", "test-secret", Some("https://example-account.r2.cloudflarestorage.com"),
+    ).unwrap();
+    let router = app::router_with_storage(database.clone(), Some(store));
+    let create = |token: &str, workspace: Option<&str>| {
+        let mut request = Request::post("/api/v1/captures/upload-sessions")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json");
+        if let Some(workspace) = workspace { request = request.header("x-zapp-workspace", workspace) }
+        request.body(Body::from(r#"{"attachmentType":"video","captureContentType":"video/webm","hasDebuggerPayload":true}"#)).unwrap()
+    };
+    for (token, workspace, expected) in [
+        ("zk_mcp-only", Some("workspace-1"), StatusCode::UNAUTHORIZED),
+        ("zk_agent-test", None, StatusCode::BAD_REQUEST),
+        ("zk_agent-test", Some("workspace-2"), StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(router.clone().oneshot(create(token, workspace)).await.unwrap().status(), expected);
+    }
+    let response = router.clone().oneshot(create("zk_agent-test", Some("workspace-1"))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await;
+    assert!(body["bugReportId"].is_string());
+    assert!(body["debuggerUpload"].is_object());
+    let draft = database.collection::<mongodb::bson::Document>("capture_drafts")
+        .find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(draft.get_str("workspaceId").unwrap(), "workspace-1");
+    database.drop().await.unwrap();
+}
+
 async fn response_json(response: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap()
 }
