@@ -92,6 +92,25 @@ impl Storage {
     where
         E: std::error::Error + Send + Sync + 'static,
     {
+        // Each upload holds up to two 5 MiB parts in memory, and at most eight run at once, so uploads stay under
+        // about 80 MB together. A stalled client is cut off after ten minutes; its unfinished multipart upload is
+        // left for the bucket's incomplete-upload expiry (R2 aborts them after seven days by default).
+        static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+        let _permit = UPLOADS.acquire().await?;
+        tokio::time::timeout(Duration::from_secs(600), self.write_parts(key, content_type, &mut body, max)).await
+            .map_err(|_| "The upload took too long.")?
+    }
+
+    async fn write_parts<E>(
+        &self,
+        key: &str,
+        content_type: &str,
+        body: &mut (impl futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Unpin),
+        max: usize,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
         use futures_util::StreamExt;
         let mut attributes = object_store::Attributes::new();
         attributes.insert(Attribute::ContentType, content_type.to_owned().into());
@@ -114,7 +133,7 @@ impl Storage {
                 let _ = write.abort().await;
                 return Ok(false);
             }
-            write.wait_for_capacity(4).await?;
+            write.wait_for_capacity(2).await?;
             write.write(&chunk);
         }
         write.finish().await?;
