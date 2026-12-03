@@ -30,13 +30,26 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// The server error code a write or command failed with, if it was one.
+fn server_code(error: &mongodb::error::Error) -> Option<i32> {
+    use mongodb::error::{ErrorKind, WriteFailure};
+    match error.kind.as_ref() {
+        ErrorKind::Write(WriteFailure::WriteError(write)) => Some(write.code),
+        ErrorKind::Command(command) => Some(command.code),
+        ErrorKind::InsertMany(insert) => insert.write_errors.as_ref()?.first().map(|write| write.code),
+        _ => None,
+    }
+}
+
+/// Only an unreachable or failing database is a 503. A document the schema rejects (121) is a bad request, and a
+/// duplicate key (11000) a conflict, so clients do not retry what cannot succeed.
 impl From<mongodb::error::Error> for ApiError {
     fn from(error: mongodb::error::Error) -> Self {
         eprintln!("MongoDB operation failed: {error}");
-        Self(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "DATABASE_UNAVAILABLE",
-            "Database operation failed.",
-        )
+        match server_code(&error) {
+            Some(121) => Self::invalid("The request has values the server cannot store."),
+            Some(11000) => Self::conflict("That already exists."),
+            _ => Self(StatusCode::SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE", "Database operation failed."),
+        }
     }
 }

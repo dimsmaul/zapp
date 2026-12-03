@@ -30,26 +30,31 @@ async fn folder_name(db: &Database, workspace: &str, folder: Option<&str>) -> Re
         .and_then(|folder| folder.get_str("name").ok().map(str::to_owned)))
 }
 
-async fn view(state: &AppState, link: &Document) -> Result<Value, ApiError> {
-    let workspace = link.get_str("workspaceId").unwrap_or_default();
-    let folder = link.get_str("folderId").ok();
-    Ok(json!({
+fn view(state: &AppState, link: &Document, folder_name: Option<String>) -> Value {
+    json!({
         "id": link.get_str("_id").ok(), "name": link.get_str("name").ok(),
-        "folderId": folder, "folderName": folder_name(&state.db, workspace, folder).await?,
+        "folderId": link.get_str("folderId").ok(), "folderName": folder_name,
         "url": format!("{}/r/{}", state.web_origin, link.get_str("token").unwrap_or_default()),
         "createdAt": link.get_datetime("createdAt").ok().and_then(|date| date.try_to_rfc3339_string().ok()),
-    }))
+    })
 }
 
+/// The workspace's active links, newest first, with their folder names looked up in one query.
 async fn list(State(state): State<AppState>, session: Session) -> Result<Json<Value>, ApiError> {
     let workspace = active_workspace(&state.db, &session).await?;
     let links: Vec<Document> = state.db.collection::<Document>("recording_links")
         .find(doc! { "workspaceId": workspace, "revokedAt": null }).sort(doc! { "createdAt": -1, "_id": -1 })
-        .await?.try_collect().await?;
-    let mut items = Vec::with_capacity(links.len());
-    for link in &links {
-        items.push(view(&state, link).await?);
-    }
+        .limit(200).await?.try_collect().await?;
+    let folder_ids: Vec<&str> = links.iter().filter_map(|link| link.get_str("folderId").ok()).collect();
+    let folders: Vec<Document> = if folder_ids.is_empty() { Vec::new() } else {
+        state.db.collection::<Document>("folders").find(doc! { "_id": { "$in": folder_ids }, "workspaceId": workspace })
+            .projection(doc! { "name": 1 }).await?.try_collect().await?
+    };
+    let name_of = |id: &str| folders.iter().find(|folder| folder.get_str("_id") == Ok(id))
+        .and_then(|folder| folder.get_str("name").ok().map(str::to_owned));
+    let items: Vec<Value> = links.iter()
+        .map(|link| view(&state, link, link.get_str("folderId").ok().and_then(name_of)))
+        .collect();
     Ok(Json(json!({ "items": items })))
 }
 
@@ -70,7 +75,8 @@ async fn create(State(state): State<AppState>, session: Session, Json(input): Js
         "createdBy": &session.user_id, "createdAt": DateTime::now(),
     };
     state.db.collection::<Document>("recording_links").insert_one(&link).await?;
-    Ok((StatusCode::CREATED, Json(view(&state, &link).await?)))
+    let folder = folder_name(&state.db, workspace, input.folder_id.as_deref()).await?;
+    Ok((StatusCode::CREATED, Json(view(&state, &link, folder))))
 }
 
 /// The link's creator, and workspace owners and admins, may revoke it.

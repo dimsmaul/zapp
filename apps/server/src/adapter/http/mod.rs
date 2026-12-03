@@ -92,6 +92,23 @@ pub fn router_with_storage(db: Database, storage: Option<Storage>) -> Router {
                 .trim_end_matches('/')
                 .to_owned(),
         })
+        .layer(axum::middleware::map_response(envelope_rejections))
+}
+
+/// Axum's own extractor rejections (malformed JSON, a wrong content type, a bad path) are plain text. Give them
+/// the {code, message} envelope every other error uses, so clients can read one shape.
+async fn envelope_rejections(response: axum::response::Response) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let plain = response.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/plain"));
+    let status = response.status();
+    if !plain || !status.is_client_error() {
+        return response;
+    }
+    let message = axum::body::to_bytes(response.into_body(), 4096).await
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    (status, axum::Json(serde_json::json!({ "code": "BAD_REQUEST", "message": message }))).into_response()
 }
 
 async fn ready(State(state): State<AppState>) -> StatusCode {
