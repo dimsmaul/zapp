@@ -10,6 +10,14 @@ x-backend: &backend
   image: zapp-backend:latest
   env_file: .env
   init: true
+  # Rotate logs so a busy server does not fill the disk.
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  # Time to finish uploads and the worker's current job after SIGTERM (Docker's default is 10 s).
+  stop_grace_period: 30s
 
 services:
   migrate:
@@ -24,6 +32,15 @@ services:
       ZAPP_BIND_ADDR: "0.0.0.0:8080"
     ports:
       - "127.0.0.1:${ZAPP_SERVER_PORT:-8080}:8080"
+    # Uploads stream through the server, so allow room for a few at once.
+    mem_limit: ${ZAPP_SERVER_MEMORY:-1g}
+    # The image has no curl; bash's /dev/tcp is enough to ask /readyz.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -32,6 +49,8 @@ services:
     <<: *backend
     command: ["worker"]
     restart: unless-stopped
+    # About 100-150 MB per job at the 10 MiB debugger limit.
+    mem_limit: ${ZAPP_WORKER_MEMORY:-768m}
     depends_on:
       migrate:
         condition: service_completed_successfully
