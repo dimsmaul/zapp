@@ -18,7 +18,8 @@ pub(crate) const INVITES_DISABLED: ApiError = ApiError(
     StatusCode::FORBIDDEN, "INVITES_DISABLED", "Members join through SSO on this server, not by invitation.",
 );
 
-/// The external sign-in the running server uses.
+/// The external sign-in the running server uses. Held once, in an `Arc`, so the size gap between variants is fine.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Sso {
     Oidc(Oidc),
     Kratos(Kratos),

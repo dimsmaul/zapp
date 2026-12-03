@@ -62,14 +62,9 @@ To cut their access at once:
 1. Remove them from the company workspace in Zapp (Workspace settings → Members). They cannot rejoin, because they can no longer sign in.
 2. Revoke their tokens. Today this is done in the database: delete their documents in `user_sessions` and `api_tokens` (`userId` = their Zapp user id).
 
-## The company workspace has no owner
+## The company workspace's owner
 
-The company workspace is created on the first sign-in with admins and members only. Some actions need an owner:
-- changing roles in Zapp;
-- deleting the workspace;
-- removing another admin.
-
-To make someone owner, set their membership's `role` to `owner` in `workspace_members`. An owner stays owner whatever the provider's roles say.
+The first person to sign in with the admin role becomes **owner** of the company workspace. Owners can change roles and delete the workspace in Zapp. Later admins are admins. An owner stays owner whatever the provider's roles say later. To hand ownership over, change roles in Zapp.
 
 ## How accounts are matched
 
@@ -95,9 +90,40 @@ When sign-in fails, people land on `/login?error=<code>`, which explains the pro
 | `sso_email_unverified` | The provider has not verified the email. |
 | `sso_failed` | Anything else, such as the provider being unreachable or the ID token being rejected. |
 
+## Ory Kratos instead of OIDC
+
+Zapp can also use [Ory Kratos](https://www.ory.sh/kratos/) directly. Registration, sign-in, email verification, password recovery and password change all run on Zapp's own pages, styled like the rest of Zapp, and Kratos stores the accounts. Set **either** the OIDC variables **or** these; setting both stops the server.
+
+| Variable | Required | Value |
+| --- | --- | --- |
+| `ZAPP_KRATOS_PUBLIC_URL` | yes | Kratos' public API, as the browser reaches it, for example `https://sso.example.com`. Must be `https` (plain `http` only for `localhost`). |
+| `ZAPP_KRATOS_WORKSPACE` | no | The company workspace name. Default `Zapp`. |
+| `ZAPP_KRATOS_ADMIN_ROLE` | no | The value in an identity's `metadata_public.roles` that makes someone an admin. Default `zapp-admin`. Only the Kratos admin API can set it. |
+
+Kratos needs:
+
+- **UI URLs** on the Zapp web app:
+
+  | Flow | URL |
+  | --- | --- |
+  | login | `/auth/login` |
+  | registration | `/auth/registration` |
+  | verification | `/auth/verification` |
+  | recovery | `/auth/recovery` |
+  | settings | `/auth/settings` |
+  | error | `/auth/error` |
+
+- `allowed_return_urls` that include the web app's origin.
+- **CORS** on the public API for the web app's origin, with credentials, methods `GET`/`POST` and headers `Content-Type`/`Accept`. The pages call Kratos from the browser and submit as JSON.
+- **The web app and Kratos on the same site**, for example `zapp.example.com` and `sso.example.com`, with the session cookie's domain set to the parent domain. The Zapp server reads the `ory_kratos_session` cookie and asks Kratos `/sessions/whoami` who it belongs to. It only accepts that exchange from the web app's own `Origin`, because the cookie also reaches every other subdomain.
+- **An identity schema** with `traits.email` (the login identifier, and verifiable) and, optionally, `traits.name`.
+
+Accounts are linked by email only when Kratos lists the address as verified. Signing out of Zapp also signs out of Kratos.
+
 ## Not yet tested here
 
-These have been checked against a stand-in provider, but not yet against a real deployment:
+These have been checked against stand-ins for the provider and for Kratos, but not yet against a real deployment:
 
 - a real Keycloak (or Rauthy) instance;
-- connecting the browser extension to a server with SSO on.
+- a real Kratos instance;
+- connecting the browser extension to a server with SSO or Kratos on.

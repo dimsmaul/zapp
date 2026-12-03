@@ -39,7 +39,13 @@ With SSO on, the following routes are disabled:
 - `POST /auth/login` and `/auth/register` answer 403 `PASSWORD_SIGN_IN_DISABLED`.
 - Inviting and accepting invitations answer 403 `INVITES_DISABLED`.
 
-`GET /api/v1/config` returns `auth: {"password": false, "sso": {"name": …}}` when SSO is on, and `{"password": true, "sso": null}` when it is off.
+`GET /api/v1/config` returns `auth: {"password": false, "sso": {"name": …}, "kratos": null}` when OIDC is on, `{"password": false, "sso": null, "kratos": {"url": …}}` when Kratos is on, and `{"password": true, "sso": null, "kratos": null}` otherwise.
+
+With `ZAPP_KRATOS_PUBLIC_URL` set (see [sso.md](sso.md)):
+
+| Method and path | Purpose | Status |
+| --- | --- | --- |
+| `POST /api/v1/auth/kratos/exchange` | Reads the `ory_kratos_session` cookie, asks Kratos `/sessions/whoami`, and returns the same body as `POST /auth/login`. The `Origin` must be `ZAPP_WEB_ORIGIN` (403 otherwise). Errors: 401 `NO_KRATOS_SESSION`; 403 `EMAIL_UNVERIFIED` when an unverified address would claim an existing account; 403 `ACCOUNT_LINKED`; 502 `SIGN_IN_UNAVAILABLE`. | Implemented |
 
 ## Account and workspace API
 
