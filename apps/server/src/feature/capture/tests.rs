@@ -89,3 +89,12 @@ fn environment_rejects_values_that_cannot_be_real() {
     assert!(environment(r#"{"utcOffsetMinutes":5000}"#).is_none());
     assert!(environment(r#"{"countryCode":"IDN"}"#).is_none());
 }
+
+#[test]
+fn draft_ids_are_256_random_bits() {
+    let id = || super::repository::CaptureRepository::new_id().ok().expect("the OS random source works");
+    let (first, second) = (id(), id());
+    assert_eq!(first.len(), 64);
+    assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_ne!(first, second);
+}

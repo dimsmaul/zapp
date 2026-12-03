@@ -1,8 +1,10 @@
 use mongodb::{
     Database,
-    bson::{Bson, DateTime, Document, doc, oid::ObjectId},
+    bson::{Bson, DateTime, Document, doc},
     options::ReturnDocument,
 };
+
+use rand::{TryRngCore, rngs::OsRng};
 
 use super::model::{
     CaptureError, CaptureKey, CaptureToken, Draft, DraftArtifacts, DraftDetails, DraftOwner, Publication,
@@ -13,8 +15,12 @@ use crate::reports;
 pub(super) struct CaptureRepository<'a>(pub &'a Database);
 
 impl CaptureRepository<'_> {
-    pub fn new_id() -> String {
-        ObjectId::new().to_hex()
+    /// A draft id, which becomes the report id in share links. 256 random bits, so ids cannot be guessed from
+    /// another one (an ObjectId is a timestamp and a counter).
+    pub fn new_id() -> Result<String, CaptureError> {
+        let mut bytes = [0u8; 32];
+        OsRng.try_fill_bytes(&mut bytes).map_err(|_| CaptureError::TokenGeneration)?;
+        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
     /// New captures use the workspace's default visibility unless the caller asks for another.
@@ -65,7 +71,7 @@ impl CaptureRepository<'_> {
             .map_err(|_| CaptureError::TokenExpirationEncoding)?;
         self.0.collection::<Document>("capture_tokens").insert_one(doc! {
             "_id": credential_hash(raw_token), "workspaceId": &key.workspace_id, "keyId": &key.id,
-            "origin": origin, "expiresAt": expires_at, "draftId": Self::new_id()
+            "origin": origin, "expiresAt": expires_at, "draftId": Self::new_id()?
         }).await?;
         Ok(expires_at_text)
     }

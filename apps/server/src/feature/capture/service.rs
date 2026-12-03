@@ -53,8 +53,12 @@ impl CaptureService<'_> {
         &self, workspace: &str, user_id: &str, request_id: Option<&str>, input: UploadInput,
     ) -> Result<UploadResponse, CaptureError> {
         let now = now_ms();
-        let draft_id = request_id.map(|id| super::model::credential_hash(&format!("{workspace}:{user_id}:{id}")))
-            .unwrap_or_else(CaptureRepository::new_id);
+        // With an Idempotency-Key the id is derived from it, so a retry finds the same draft. Clients send a random
+        // key (the extension uses crypto.randomUUID), which keeps the id unguessable.
+        let draft_id = match request_id {
+            Some(id) => super::model::credential_hash(&format!("{workspace}:{user_id}:{id}")),
+            None => CaptureRepository::new_id()?,
+        };
         let token = CaptureToken { draft_id, expires_at_ms: now + TOKEN_LIFETIME_MS };
         self.create_draft(DraftOwner::member(workspace, user_id), token, input, None, now).await
     }
@@ -216,7 +220,7 @@ impl CaptureService<'_> {
             .map_err(CaptureError::InvalidMedia)?;
 
         // Only the draft key accepts browser PUTs. Serve the report from a server-owned copy.
-        let published_key = format!("reports/{}/{}", input.id, CaptureRepository::new_id());
+        let published_key = format!("reports/{}/{}", input.id, CaptureRepository::new_id()?);
         storage
             .copy_media(&draft.artifacts.media, &published_key)
             .await
