@@ -21,6 +21,8 @@ export type Step = {
   /** The status code the recording saw. */
   status: number | null;
   bindings: Binding[];
+  /** The origin of the page that made the call. Header overrides may go there; older reproductions lack it. */
+  pageOrigin?: string;
 };
 
 export type ReproductionSummary = { id: string; name: string; reportId: string; action: string; stepCount: number; createdAt: string };

@@ -18,24 +18,26 @@ type Path = (string | number)[];
 const STATIC_FILE = /\.(js|mjs|css|map|html?|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|mp4|webm|wasm)$/i;
 const API_PATH = /(^|\/)(api|graphql|trpc|rpc|v\d+)(\/|$)/i;
 
-// The site and its backend usually share a registrable domain (app.acme.com and api.acme.com); localhost and IPs match by host.
-function siteOf(hostname: string) {
-  return /^[\d.]+$|^\[|^localhost$/.test(hostname) ? hostname : hostname.split(".").slice(-2).join(".");
-}
-
 /**
  * Tells a backend call from the rest of what the page fetched:
- * "skip" = the web app itself (its own files and pages), "own" = a call to the app's backend,
- * "other" = another site (analytics, fonts, a backend on an unrelated domain), kept but off by default.
+ * "skip" = the web app itself (its own files and pages), "own" = an API call on the page's own origin,
+ * "other" = any other origin, kept but off by default. That includes a backend on a sibling subdomain
+ * (api.acme.com for app.acme.com): telling it apart from a stranger on a shared host (a.vercel.app and
+ * b.vercel.app) needs the public suffix list, so the person turns such calls on instead.
  */
 export function relation(url: string, pageUrl: string | undefined): "skip" | "own" | "other" {
   let target: URL;
   try { target = new URL(url); } catch { return "skip"; }
   if (!/^https?:$/.test(target.protocol) || STATIC_FILE.test(target.pathname)) return "skip";
   let page: URL;
-  try { page = new URL(pageUrl ?? ""); } catch { return "own"; }
+  try { page = new URL(pageUrl ?? ""); } catch { return "other"; }
   if (target.origin === page.origin) return API_PATH.test(target.pathname) ? "own" : "skip";
-  return siteOf(target.hostname) === siteOf(page.hostname) ? "own" : "other";
+  // The same host on another port (a dev server on :5173 calling its API on :8080) is still the app's own backend.
+  return target.hostname === page.hostname ? "own" : "other";
+}
+
+function originOf(url: string | undefined) {
+  try { return new URL(url ?? "").origin; } catch { return undefined; }
 }
 
 function isCall(event: TimelineEvent, pageUrl: string | undefined) {
@@ -122,6 +124,7 @@ export async function buildSteps(reportId: string, access: ReportAccess, startMs
       ...(note ? { bodyNote: note } : {}),
       status,
       bindings: [],
+      ...(originOf(pageUrl) ? { pageOrigin: originOf(pageUrl) } : {}),
     };
     step.bindings = bindingsFor(step, earlier);
     const responseBody = response?.body as { state?: string; value?: unknown } | undefined;
@@ -150,16 +153,29 @@ function valueAt(value: unknown, path: Path) {
   return current;
 }
 
-/** Sends the request to `targetOrigin` instead of where it was recorded, when one is set. */
+/** The target as an origin, or an error when it is set but is not an http(s) URL. */
+export function parseTarget(targetOrigin: string) {
+  if (!targetOrigin.trim()) return "";
+  let target: URL;
+  try { target = new URL(targetOrigin.trim()); } catch { throw new Error(`The target "${targetOrigin}" is not a valid URL.`); }
+  if (!/^https?:$/.test(target.protocol)) throw new Error("The target must start with http:// or https://.");
+  return target.origin;
+}
+
+/**
+ * Sends the request to `targetOrigin` instead of where it was recorded, when one is set. Throws when the target is
+ * not a valid URL, rather than quietly sending the request to where it was recorded (often production).
+ */
 export function retarget(url: string, targetOrigin: string) {
-  if (!targetOrigin) return url;
-  try {
-    const original = new URL(url);
-    const target = new URL(targetOrigin);
-    return `${target.origin}${original.pathname}${original.search}${original.hash}`;
-  } catch {
-    return url;
-  }
+  const target = parseTarget(targetOrigin);
+  if (!target) return url;
+  const original = new URL(url);
+  return `${target}${original.pathname}${original.search}${original.hash}`;
+}
+
+/** retarget for display while the target is being typed: shows the recorded URL until the target parses. */
+export function previewUrl(url: string, targetOrigin: string) {
+  try { return retarget(url, targetOrigin); } catch { return url; }
 }
 
 export function prepare(step: Step, options: RunOptions, responses: Map<string, unknown>) {
@@ -180,9 +196,18 @@ export function prepare(step: Step, options: RunOptions, responses: Map<string, 
     if (header.value === REDACTED) { notes.push(`${header.name} was hidden when recorded; add it under Header overrides.`); continue; }
     sent.set(header.name.toLowerCase(), header);
   }
-  for (const header of options.headers) if (header.name.trim()) sent.set(header.name.trim().toLowerCase(), { name: header.name.trim(), value: header.value });
+  const finalUrl = retarget(url, options.targetOrigin);
+  // Overrides usually carry credentials, so they only go to the target, or to the recorded page's own origin.
+  // A call to any other host goes out without them.
+  const trusted = [parseTarget(options.targetOrigin), step.pageOrigin].filter(Boolean);
+  const overrides = options.headers.filter((header) => header.name.trim());
+  if (trusted.includes(originOf(finalUrl))) {
+    for (const header of overrides) sent.set(header.name.trim().toLowerCase(), { name: header.name.trim(), value: header.value });
+  } else if (overrides.length) {
+    notes.push(`Header overrides were not sent to ${originOf(finalUrl) ?? finalUrl}: they only go to the target or the recorded page's origin.`);
+  }
   if (body.includes(REDACTED)) notes.push("The body has values that were hidden when recorded. Edit them before running.");
-  return { url: retarget(url, options.targetOrigin), body, headers: [...sent.values()], notes };
+  return { url: finalUrl, body, headers: [...sent.values()], notes };
 }
 
 /**
@@ -210,6 +235,7 @@ function sleep(ms: number, signal: AbortSignal) {
 
 /** Replays the enabled steps on the recording's timeline: sequences wait, with their recorded gaps; overlapping calls run in parallel. */
 export async function run(steps: Step[], options: RunOptions, onResult: (id: string, result: StepResult | "running") => void, signal: AbortSignal) {
+  parseTarget(options.targetOrigin); // a bad target stops the run before any request goes out
   const { fetch } = await import("@tauri-apps/plugin-http");
   const responses = new Map<string, unknown>();
   const finished = new Map<string, Promise<void>>();

@@ -11,7 +11,7 @@ import { errorMessage } from "@/lib/api";
 import { isDesktop } from "@/lib/desktop";
 import { type Header, type Reproduction, type Step, getReproduction, updateReproduction } from "./api";
 import { DesktopOnly } from "./desktop-only";
-import { type StepResult, retarget, run } from "./engine";
+import { type StepResult, previewUrl, run } from "./engine";
 
 const route = getRouteApi("/signed-in/guarded/reproduce/$id");
 
@@ -61,6 +61,7 @@ export function ReproduceDetailPage() {
   const saved = useQuery({ queryKey: ["reproduction", token, id], queryFn: ({ signal }) => getReproduction(token, id, signal), enabled: Boolean(token && isDesktop), retry: false, staleTime: Infinity, refetchOnWindowFocus: false });
   const [steps, setSteps] = useState<Step[]>([]);
   const [targetOrigin, setTargetOrigin] = useState("");
+  const [runError, setRunError] = useState<string | null>(null);
   const [headers, setHeaders] = useState<Header[]>([]);
   const [selected, setSelected] = useState<string>();
   const [results, setResults] = useState<Record<string, StepResult | "running">>({});
@@ -93,9 +94,12 @@ export function ReproduceDetailPage() {
     const next = new AbortController();
     controller.current = next;
     setResults({});
+    setRunError(null);
     setRunning(true);
     try {
       await run(steps, { targetOrigin, headers }, (stepId, outcome) => setResults((all) => ({ ...all, [stepId]: outcome })), next.signal);
+    } catch (error) {
+      setRunError(errorMessage(error));
     } finally {
       setRunning(false);
     }
@@ -120,6 +124,7 @@ export function ReproduceDetailPage() {
           : <Button disabled={enabledCount === 0} onClick={start}><Play />Run {enabledCount} {enabledCount === 1 ? "call" : "calls"}</Button>}
       </header>
       {save.isError && <div className="px-4 pt-3"><Alert variant="destructive"><AlertDescription>{errorMessage(save.error)}</AlertDescription></Alert></div>}
+      {runError && <div className="px-4 pt-3"><Alert variant="destructive"><AlertDescription>{runError}</AlertDescription></Alert></div>}
 
       <div className="grid gap-3 border-b px-4 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] sm:px-6">
         <label className="grid gap-1 text-xs text-muted-foreground">
@@ -174,7 +179,7 @@ export function ReproduceDetailPage() {
           {current && (
             <>
               <Section title="Request">
-                <p className="font-mono text-xs break-all"><span className="font-semibold">{current.method}</span> {retarget(current.url, targetOrigin)}</p>
+                <p className="font-mono text-xs break-all"><span className="font-semibold">{current.method}</span> {previewUrl(current.url, targetOrigin)}</p>
               </Section>
               {current.bindings.length > 0 && (
                 <Section title="Taken from earlier responses">

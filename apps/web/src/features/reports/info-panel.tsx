@@ -43,8 +43,10 @@ export function InfoPanel({ environment, createdAt }: { environment: Environment
     ["OS", join(environment.os, environment.architecture ? `(${environment.architecture})` : undefined, environment.osVersion)],
     ["Browser", join(environment.browser, environment.browserVersion)],
     ["Window size", environment.windowWidth && environment.windowHeight ? `${environment.windowWidth}x${environment.windowHeight}` : undefined],
-    ["URL", environment.url && (
-      <a href={environment.url} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-4">{environment.url}</a>
+    // The URL comes from the capture, so only http(s) becomes a link (not javascript: or data:).
+    ["URL", environment.url && (/^https?:\/\//i.test(environment.url)
+      ? <a href={environment.url} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-4">{environment.url}</a>
+      : <span className="break-all">{environment.url}</span>
     )],
     ["Page title", environment.title],
   ];

@@ -17,11 +17,32 @@ test("a value an earlier response returned is found in the next request and repl
   expect(replay.body).toBe('{"order":"ord_99999","qty":3}');
 });
 
+const authorization = (prepared: ReturnType<typeof prepare>) =>
+  prepared.headers.find((header) => header.name.toLowerCase() === "authorization")?.value;
+const override = [{ name: "authorization", value: "Bearer abc" }];
+
 test("hidden headers are not sent unless overridden", () => {
-  const next = step({ headers: [{ name: "Authorization", value: "[REDACTED]" }, { name: "Accept", value: "*/*" }, { name: "Host", value: "x" }] });
+  const next = step({ pageOrigin: "https://api.example.com", headers: [{ name: "Authorization", value: "[REDACTED]" }, { name: "Accept", value: "*/*" }, { name: "Host", value: "x" }] });
   expect(prepare(next, { targetOrigin: "", headers: [] }, new Map()).headers.map((header) => header.name)).toEqual(["Accept"]);
-  const overridden = prepare(next, { targetOrigin: "", headers: [{ name: "authorization", value: "Bearer abc" }] }, new Map());
-  expect(overridden.headers.find((header) => header.name.toLowerCase() === "authorization")?.value).toBe("Bearer abc");
+  expect(authorization(prepare(next, { targetOrigin: "", headers: override }, new Map()))).toBe("Bearer abc");
+});
+
+test("header overrides only go to the target or the recorded page's origin", () => {
+  const elsewhere = step({ url: "http://169.254.169.254/latest/meta-data", pageOrigin: "https://app.acme.com" });
+  const skipped = prepare(elsewhere, { targetOrigin: "", headers: override }, new Map());
+  expect(authorization(skipped)).toBeUndefined();
+  expect(skipped.notes.join(" ")).toContain("not sent to http://169.254.169.254");
+  // Retargeted to the target, so the override goes with it.
+  expect(authorization(prepare(elsewhere, { targetOrigin: "http://localhost:8080", headers: override }, new Map()))).toBe("Bearer abc");
+  // A reproduction saved before pageOrigin existed only sends overrides to a target.
+  expect(authorization(prepare(step({}), { targetOrigin: "", headers: override }, new Map()))).toBeUndefined();
+});
+
+test("a target that is not a URL stops the replay instead of sending it to the recorded host", () => {
+  expect(() => retarget("https://prod.acme.com/api/orders", "http://")).toThrow("not a valid URL");
+  expect(() => retarget("https://prod.acme.com/api/orders", "localhost:8080")).toThrow("http:// or https://");
+  expect(() => retarget("https://prod.acme.com/api/orders", "ftp://files.acme.com")).toThrow("http:// or https://");
+  expect(() => prepare(step({}), { targetOrigin: "nope", headers: [] }, new Map())).toThrow();
 });
 
 test("the web app's own requests are skipped, the backend is kept, other sites are off by default", () => {
@@ -29,8 +50,11 @@ test("the web app's own requests are skipped, the backend is kept, other sites a
   expect(relation("https://app.acme.com/assets/data.json", page)).toBe("skip");
   expect(relation("https://app.acme.com/locales/en.js", page)).toBe("skip");
   expect(relation("https://app.acme.com/api/orders", page)).toBe("own");
-  expect(relation("https://api.acme.com/orders", page)).toBe("own");
   expect(relation("http://localhost:8080/orders", "http://localhost:5173/")).toBe("own");
+  // Sibling subdomains and shared hosting suffixes are someone else until the person turns them on.
+  expect(relation("https://api.acme.com/orders", page)).toBe("other");
+  expect(relation("https://attacker.vercel.app/api/x", "https://mine.vercel.app/")).toBe("other");
+  expect(relation("https://a.co.uk/api/x", "https://b.co.uk/")).toBe("other");
   expect(relation("https://o1.ingest.sentry.io/api/1/envelope", page)).toBe("other");
 });
 
