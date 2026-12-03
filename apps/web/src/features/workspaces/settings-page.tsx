@@ -33,7 +33,7 @@ export function WorkspaceSettingsPage() {
   const workspace = workspaces.data?.items.find((item) => item.id === session?.workspaceId);
   const isAdmin = workspace?.role === "owner" || workspace?.role === "admin";
   // With SSO, who may join is decided at the provider, so there are no invitations.
-  const sso = Boolean(useAuthConfig().data?.sso);
+  const sso = useAuthConfig().data?.password === false;
   const visible = sections.filter((item) => (isAdmin || !item.adminOnly) && !(sso && item.id === "invitations"));
   const current = visible.find((item) => item.id === section)?.id ?? visible[0]?.id;
 

@@ -61,6 +61,35 @@ const ssoLogin = createRoute({
   component: lazyRouteComponent(() => import("@/features/auth/sso-page"), "SsoPage"),
 });
 
+// Ory Kratos flows on Zapp's own pages. Kratos sends the browser to these with ?flow=<id>.
+const kratosFlow = createRoute({
+  getParentRoute: () => root,
+  path: "/auth/$type",
+  beforeLoad: ({ params }) => {
+    if (!["login", "registration", "verification", "recovery", "settings"].includes(params.type)) throw redirect({ to: "/login" });
+  },
+  validateSearch: (search: Record<string, unknown>): { flow?: string; back: string } => ({
+    flow: typeof search.flow === "string" ? search.flow : undefined,
+    back: safeReturn(search.return),
+  }),
+  component: lazyRouteComponent(() => import("@/features/auth/kratos-page"), "KratosFlowPage"),
+});
+
+const kratosError = createRoute({
+  getParentRoute: () => root,
+  path: "/auth/error",
+  validateSearch: (search: Record<string, unknown>): { id?: string } => ({ id: typeof search.id === "string" ? search.id : undefined }),
+  component: lazyRouteComponent(() => import("@/features/auth/kratos-page"), "KratosErrorPage"),
+});
+
+// Where Kratos sends the browser after signing in.
+const kratosSession = createRoute({
+  getParentRoute: () => root,
+  path: "/auth/session",
+  validateSearch: (search: Record<string, unknown>): { back: string } => ({ back: safeReturn(search.return) }),
+  component: lazyRouteComponent(() => import("@/features/auth/kratos-page"), "KratosSessionPage"),
+});
+
 // The app's sidebar. It wraps every page of the signed-in app and a Zapp's own page, so it stays mounted
 // (same open/collapsed state) when you move between them. Signed-out visitors of a shared Zapp get no sidebar.
 const signedIn = createRoute({
@@ -178,7 +207,7 @@ const share = createRoute({
 });
 
 export const router = createRouter({
-  routeTree: root.addChildren([index, login, ssoLogin, invite, record, signedIn.addChildren([guarded.addChildren([workspaces, workspaceSettings, settings, reports, folders, folderDetail, recordingLinks, reproduce, reproduceDetail]), share])]),
+  routeTree: root.addChildren([index, login, ssoLogin, kratosSession, kratosError, kratosFlow, invite, record, signedIn.addChildren([guarded.addChildren([workspaces, workspaceSettings, settings, reports, folders, folderDetail, recordingLinks, reproduce, reproduceDetail]), share])]),
   defaultPreload: "intent",
   // Shown while a lazily loaded page is still being fetched.
   defaultPendingComponent: () => <div className="p-4 sm:p-6 lg:p-8"><SectionSkeleton label="Loading the page" /></div>,

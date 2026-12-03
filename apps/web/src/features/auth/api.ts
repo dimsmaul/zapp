@@ -2,12 +2,19 @@ import { useQuery } from "@tanstack/react-query";
 import { request } from "@/lib/api";
 import type { Session } from "./session";
 
-/** How this server signs people in: passwords, or the company's SSO (then passwords and invitations are off). */
-export type AuthConfig = { password: boolean; sso: { name: string } | null };
+/** How this server signs people in: passwords, the company's OIDC SSO, or Ory Kratos on Zapp's own pages. With
+ * either of the last two, passwords and invitations in Zapp are off. */
+export type AuthConfig = { password: boolean; sso: { name: string } | null; kratos: { url: string } | null };
 
 export function getAuthConfig(signal?: AbortSignal) {
   // Servers from before SSO send no `auth`: they sign in with passwords.
-  return request<{ auth?: AuthConfig }>("/config", { signal }).then((config) => config.auth ?? { password: true, sso: null });
+  return request<{ auth?: Partial<AuthConfig> }>("/config", { signal })
+    .then(({ auth }) => ({ password: auth?.password ?? true, sso: auth?.sso ?? null, kratos: auth?.kratos ?? null }));
+}
+
+/** Trades the browser's Kratos session for a Zapp session. Rejects with 401 when there is no Kratos session. */
+export function exchangeKratos() {
+  return request<Session>("/auth/kratos/exchange", { method: "POST", body: {} });
 }
 
 export function useAuthConfig() {

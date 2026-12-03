@@ -36,7 +36,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { logout } from "@/features/auth/api";
+import { logout, useAuthConfig } from "@/features/auth/api";
 import { isActive, useSession } from "@/features/auth/session";
 import { createWorkspace, listWorkspaces, selectWorkspace } from "@/features/workspaces/api";
 import { errorMessage } from "@/lib/api";
@@ -97,11 +97,16 @@ function WorkspaceNavigation() {
       select.mutate(workspace.id);
     },
   });
+  const kratos = useAuthConfig().data?.kratos?.url;
   const signOut = useMutation({
     mutationFn: () => logout(token),
     onSettled: async () => {
       queryClient.clear();
       setSession(null);
+      // With Kratos, end its session too, or the sign-in page would sign straight back in.
+      const kratosLogout = kratos && await fetch(`${kratos}/self-service/logout/browser`, { credentials: "include", headers: { Accept: "application/json" } })
+        .then((response) => (response.ok ? response.json() : null)).then((data) => data?.logout_url as string | undefined, () => undefined);
+      if (kratosLogout) return window.location.assign(kratosLogout);
       await navigate({ to: "/login", replace: true });
     },
   });
