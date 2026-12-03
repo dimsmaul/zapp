@@ -61,6 +61,10 @@ function body(text, base64 = false) {
   return { state: 'omitted', reason: 'opaque_payload' }
 }
 
+function warnOnce(session, warning) {
+  if (!session.warnings.includes(warning)) session.warnings.push(warning)
+}
+
 // `started` marks a request that began while recording: it is kept even if it finishes (for example, its body is
 // still being read) after the recording was paused or stopped.
 export function addEvent(session, category, kind, data, details, offsetMs = session.elapsed(), started = false) {
@@ -142,7 +146,11 @@ export async function debuggerEvent(session, method, params) {
       addEvent(session, 'network', 'http.request', previous.data, previous.details, previous.offset, true)
     }
     session.requests.delete(id)
-    if (!url || session.pausedAt || session.requests.size >= 256) return
+    if (!url || session.pausedAt) return
+    if (session.requests.size >= 256) {
+      warnOnce(session, 'More than 256 requests were open at once, so some were not captured.')
+      return
+    }
     const requestBody = body(params.request.postData)
     const operation = requestBody.value
     session.requests.set(id, {
@@ -199,6 +207,10 @@ export async function debuggerEvent(session, method, params) {
       } finally {
         session.bodyReads -= 1
       }
+    } else {
+      // At most 12 bodies are read at once; mark the rest instead of leaving them as if Chrome had none.
+      request.details.response.body = { state: 'omitted', reason: 'busy' }
+      warnOnce(session, 'Some response bodies were skipped because many requests finished at once.')
     }
   }
   addEvent(session, 'network', 'http.request', request.data, request.details, request.offset, true)

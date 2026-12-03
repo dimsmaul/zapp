@@ -43,12 +43,19 @@ function updatePlayer() {
   $('seek').setAttribute('aria-valuenow', String(Math.floor(video.currentTime)))
   $('seek').setAttribute('aria-valuetext', `${time(video.currentTime)} of ${time(duration)}`)
   $('clock').textContent = `${time(video.currentTime)} / ${time(duration)}`
-  setIcon($('play'), video.paused ? 'play' : 'pause', true)
+  swapIcon($('play'), video.paused ? 'play' : 'pause', true)
   $('play').setAttribute('aria-label', video.paused ? 'Play preview' : 'Pause preview')
   const silent = video.muted || video.volume === 0
-  setIcon($('mute'), silent ? 'volume-x' : 'volume-2')
+  swapIcon($('mute'), silent ? 'volume-x' : 'volume-2')
   $('mute').setAttribute('aria-label', silent ? 'Unmute' : 'Mute')
   $('volume').value = silent ? '0' : String(video.volume)
+}
+
+// updatePlayer runs every animation frame while playing; only rebuild an icon when it changes.
+function swapIcon(button, name, filled) {
+  if (button.dataset.icon === name) return
+  button.dataset.icon = name
+  setIcon(button, name, filled)
 }
 
 function seekTo(seconds) {
