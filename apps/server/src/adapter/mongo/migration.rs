@@ -226,10 +226,13 @@ pub async fn migrate(db: &Database) -> Result<()> {
     create_collection(db, "api_tokens", &[("userId", "string")]).await?;
     db.collection::<Document>("api_tokens")
         .create_index(index("tokens_by_user", doc! { "userId": 1, "createdAt": -1 }, false)).await?;
-    // Lookups that scanned their collection: a report's reproductions (also inside the report-delete transaction)
-    // and a folder's reports.
+    // Lookups that scanned their collection: a report's reproductions (also inside the report-delete transaction),
+    // the sessions that had a workspace selected (leaving or deleting a workspace clears it; the prefix serves the
+    // delete, both fields the leave), and a folder's reports.
     db.collection::<Document>("reproductions")
         .create_index(index("reproductions_by_report", doc! { "reportId": 1 }, false)).await?;
+    db.collection::<Document>("user_sessions")
+        .create_index(index("sessions_by_workspace", doc! { "activeWorkspaceId": 1, "userId": 1 }, false)).await?;
     db.collection::<Document>("reports")
         .create_index(index("reports_by_folder", doc! { "workspaceId": 1, "folderId": 1 }, false)).await?;
     record_migration(db, SCHEMA_VERSION).await
