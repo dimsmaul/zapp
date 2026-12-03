@@ -240,11 +240,15 @@ impl CaptureService<'_> {
             key: &published_key,
             size,
         };
-        match self
-            .repository
-            .publish(&owner, &input.id, &draft, media, encoding, now)
-            .await?
-        {
+        let published = match self.repository.publish(&owner, &input.id, &draft, media, encoding, now).await {
+            Ok(published) => published,
+            Err(error) => {
+                // The copy belongs to no report; without this, every failed retry would leave one behind.
+                let _ = storage.delete_media(&published_key).await;
+                return Err(error);
+            }
+        };
+        match published {
             Publication::Published { media_key } => {
                 if media_key.as_deref() != Some(published_key.as_str()) {
                     let _ = storage.delete_media(&published_key).await;

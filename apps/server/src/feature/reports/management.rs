@@ -57,19 +57,24 @@ pub(super) async fn list(State(state): State<AppState>, session: Session, Query(
     // Who recorded each report, looked up with one query for the whole page.
     let reporter_ids: Vec<&str> = reports.iter().filter_map(|report| report.get_str("reporterId").ok()).collect();
     let users: Vec<Document> = if reporter_ids.is_empty() { Vec::new() } else {
-        state.db.collection::<Document>("users").find(doc! { "_id": { "$in": reporter_ids } }).await?.try_collect().await?
+        // Only what the list shows: not the password hash or the photo's data URL.
+        state.db.collection::<Document>("users").find(doc! { "_id": { "$in": reporter_ids } })
+            .projection(doc! { "name": 1, "email": 1 }).await?.try_collect().await?
     };
     let mut items = Vec::with_capacity(reports.len());
     for report in &reports {
         let mut item = summary(report);
         // The extension does not upload the recording's length, and a browser-recorded video has none in its header,
         // so the length shown in the list is where the last captured event happened: close to, and never past, the real one.
-        let last_event = if report.get_str("attachmentType") == Ok("video") {
+        // Only looked up when the extension did not send the length, and only the one field (indexed by
+        // reportId and offsetMs).
+        let measured = report.get_i32("durationMs").ok();
+        let last_event = if measured.is_none() && report.get_str("attachmentType") == Ok("video") {
             state.db.collection::<Document>("report_events").find_one(doc! { "reportId": report.get_str("_id").unwrap_or_default() })
-                .sort(doc! { "offsetMs": -1 }).await?
+                .sort(doc! { "offsetMs": -1 }).projection(doc! { "offsetMs": 1 }).await?
         } else { None };
         // The length the extension measured, when the recording was uploaded with it; the estimate otherwise.
-        item["durationMs"] = json!(report.get_i32("durationMs").ok().or_else(|| last_event.and_then(|event| event.get_i32("offsetMs").ok())));
+        item["durationMs"] = json!(measured.or_else(|| last_event.and_then(|event| event.get_i32("offsetMs").ok())));
         item["reporterName"] = json!(report.get_str("reporterId").ok()
             .and_then(|id| users.iter().find(|user| user.get_str("_id") == Ok(id)))
             .and_then(|user| user.get_str("name").ok()));
