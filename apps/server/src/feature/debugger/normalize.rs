@@ -32,12 +32,16 @@ pub(super) fn decode(report: &str, encoding: &str, bytes: Vec<u8>) -> Option<Bat
             MultiGzDecoder::new(bytes.as_slice()).take((MAX_DECODED_BYTES + 1) as u64)
                 .read_to_end(&mut decoded).ok()?;
             if decoded.len() > MAX_DECODED_BYTES { return None; }
+            drop(bytes); // the compressed copy is no longer needed
             decoded
         }
         "" | "identity" => bytes,
         _ => return None,
     };
     let payload: Value = serde_json::from_slice(&decoded).ok()?;
+    // Free the raw JSON before building the batch, so it, the Value tree and the BSON documents are not all held
+    // at once (up to 16 MiB each).
+    drop(decoded);
     let payload = payload.as_object()?;
     let duration_ms = payload.get("durationMs").and_then(Value::as_i64)
         .filter(|ms| (1..=86_400_000).contains(ms)).and_then(|ms| i32::try_from(ms).ok());

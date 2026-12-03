@@ -51,6 +51,9 @@ services:
     restart: unless-stopped
     # About 100-150 MB per job at the 10 MiB debugger limit.
     mem_limit: ${ZAPP_WORKER_MEMORY:-768m}
+    environment:
+      # glibc keeps per-thread arenas after a big job; two arenas return memory to the system sooner.
+      MALLOC_ARENA_MAX: "2"
     depends_on:
       migrate:
         condition: service_completed_successfully
