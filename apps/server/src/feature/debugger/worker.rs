@@ -1,6 +1,6 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use futures_util::FutureExt;
+use futures_util::{FutureExt, TryStreamExt};
 use mongodb::{
     Database,
     bson::{DateTime, Document, doc, oid::ObjectId},
@@ -10,10 +10,17 @@ use mongodb::{
 use tokio::time::{sleep, timeout};
 
 use super::normalize::{self, Batch, MAX_WIRE_BYTES};
-use crate::adapter::s3::Storage;
+use crate::{adapter::s3::Storage, feature::capture::credential_hash};
 
 pub async fn run(db: Database, storage: Storage) -> Result<()> {
+    let mut last_sweep: Option<Instant> = None;
     loop {
+        if last_sweep.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+            if let Err(error) = sweep_abandoned_drafts(&db).await {
+                eprintln!("Abandoned draft sweep failed: {error}");
+            }
+            last_sweep = Some(Instant::now());
+        }
         let ingested = process_job(&db, &storage).await.unwrap_or_else(|error| {
             eprintln!("Debugger queue operation failed: {error}");
             false
@@ -122,6 +129,28 @@ async fn load_events(storage: &Storage, report_id: &str, report: &Document) -> O
         Ok(None) => Outcome::Invalid,
         Err(_) => Outcome::Retry,
     }
+}
+
+/// Drafts nobody finalized: once a draft has expired it can no longer be published, and its upload URLs have
+/// expired too. Queues its uploaded objects for deletion and removes the draft.
+async fn sweep_abandoned_drafts(db: &Database) -> Result<()> {
+    let drafts = db.collection::<Document>("capture_drafts");
+    let cleanup = db.collection::<Document>("artifact_cleanup");
+    let mut stale = drafts.find(doc! { "status": "uploading", "expiresAt": { "$lt": after(-10 * 60_000) } })
+        .limit(200).await?;
+    while let Some(draft) = stale.try_next().await? {
+        let Ok(id) = draft.get_str("_id") else { continue };
+        if let Ok(artifacts) = draft.get_document("artifacts") {
+            for key in ["media", "debugger"].iter().filter_map(|field| artifacts.get_str(field).ok()) {
+                cleanup.update_one(
+                    doc! { "_id": credential_hash(key) },
+                    doc! { "$setOnInsert": { "objectKey": key, "attempts": 0, "nextAttemptAt": DateTime::now() } },
+                ).upsert(true).await?;
+            }
+        }
+        drafts.delete_one(doc! { "_id": id, "status": "uploading" }).await?;
+    }
+    Ok(())
 }
 
 async fn clean_artifact(db: &Database, storage: &Storage) -> Result<bool> {

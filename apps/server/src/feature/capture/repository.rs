@@ -209,6 +209,15 @@ impl CaptureRepository<'_> {
         })
     }
 
+    /// Queues an object for deletion by the worker once `after_ms` has passed. Idempotent per object.
+    pub async fn queue_cleanup(&self, key: &str, after_ms: i64) -> Result<(), CaptureError> {
+        self.0.collection::<Document>("artifact_cleanup").update_one(
+            doc! { "_id": credential_hash(key) },
+            doc! { "$setOnInsert": { "objectKey": key, "attempts": 0, "nextAttemptAt": DateTime::from_millis(after_ms) } },
+        ).upsert(true).await?;
+        Ok(())
+    }
+
     pub async fn publish(
         &self,
         owner: &DraftOwner<'_>,

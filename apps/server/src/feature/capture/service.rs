@@ -249,6 +249,11 @@ impl CaptureService<'_> {
                 if media_key.as_deref() != Some(published_key.as_str()) {
                     let _ = storage.delete_media(&published_key).await;
                 }
+                // The report plays its own copy, so the uploaded original goes once no upload URL for it can
+                // still be live. The debugger object stays: the report reads it in place.
+                if self.repository.queue_cleanup(&draft.artifacts.media, now + TOKEN_LIFETIME_MS).await.is_err() {
+                    eprintln!("Could not queue cleanup of the draft media for report {}", input.id);
+                }
                 Ok(())
             }
             Publication::MissingDraft => {

@@ -221,6 +221,10 @@ pub async fn migrate(db: &Database) -> Result<()> {
     record_migration(db, "005_reproductions").await?;
 
     backfill_step_counts(db).await?;
+    // The worker looks for abandoned drafts by status and expiry.
+    db.collection::<Document>("capture_drafts")
+        .create_index(index("drafts_by_status_expiry", doc! { "status": 1, "expiresAt": 1 }, false))
+        .await?;
     record_migration(db, SCHEMA_VERSION).await
 }
 
