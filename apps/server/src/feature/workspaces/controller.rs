@@ -178,7 +178,8 @@ pub(super) async fn revoke_invitation(State(state): State<AppState>, session: Se
 }
 
 pub(super) async fn invite(State(state): State<AppState>, session: Session, Path(id): Path<String>, Json(input): Json<InviteInput>) -> Result<impl IntoResponse, ApiError> {
-    if state.sso.is_some() { return Err(crate::feature::sso::INVITES_DISABLED); }
+    // Off only under a company's OIDC SSO; with Kratos people sign up on their own and need an invitation to join.
+    if matches!(state.sso.as_deref(), Some(crate::feature::sso::Sso::Oidc(_))) { return Err(crate::feature::sso::INVITES_DISABLED); }
     repository::require_admin(&state.db, &session.user_id, &id).await?;
     let email = normalize_email(&input.email).ok_or(ApiError::invalid("Enter a valid email address."))?;
     let token = new_secret("zi_").map_err(|_| ApiError::INTERNAL)?;
@@ -193,7 +194,8 @@ pub(super) async fn invite(State(state): State<AppState>, session: Session, Path
 }
 
 pub(super) async fn accept(State(state): State<AppState>, session: Session, Path(token): Path<String>) -> Result<Json<Value>, ApiError> {
-    if state.sso.is_some() { return Err(crate::feature::sso::INVITES_DISABLED); }
+    // Off only under a company's OIDC SSO; with Kratos people sign up on their own and need an invitation to join.
+    if matches!(state.sso.as_deref(), Some(crate::feature::sso::Sso::Oidc(_))) { return Err(crate::feature::sso::INVITES_DISABLED); }
     if !token.starts_with("zi_") || token.len() != 46 {
         return Err(ApiError::NOT_FOUND);
     }
