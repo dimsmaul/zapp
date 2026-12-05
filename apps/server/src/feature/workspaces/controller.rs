@@ -214,7 +214,7 @@ pub(super) async fn list_keys(State(state): State<AppState>, session: Session, P
 pub(super) async fn create_key(State(state): State<AppState>, session: Session, Path(id): Path<String>, Json(input): Json<KeyInput>) -> Result<impl IntoResponse, ApiError> {
     repository::require_admin(&state.db, &session.user_id, &id).await?;
     let origins = parse_origins(input.allowed_origins)?;
-    let key = new_secret("crk_").map_err(|_| ApiError::INTERNAL)?;
+    let key = new_secret("zp_").map_err(|_| ApiError::INTERNAL)?;
     let key_id = ObjectId::new().to_hex();
     state.db.collection::<Document>("capture_keys").insert_one(doc! {
         "_id": &key_id, "workspaceId": &id, "keyHash": credential_hash(&key),
